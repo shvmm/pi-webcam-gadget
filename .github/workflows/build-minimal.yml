@@ -10,9 +10,6 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
-    env:
-      WORK: ${{ runner.temp }}/piwebcam-build
-
     steps:
       - name: Check out the source
         uses: actions/checkout@v6
@@ -27,7 +24,7 @@ jobs:
 
       - name: Build the SD-card image
         working-directory: minimal
-        run: bash ./build.sh
+        run: WORK="$RUNNER_TEMP/piwebcam-build" bash ./build.sh
 
       - name: Verify the image checksum
         working-directory: minimal/out
