@@ -10,6 +10,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
+    outputs:
+      artifact-id: ${{ steps.image.outputs.artifact-id }}
     steps:
       - name: Check out the source
         uses: actions/checkout@v6
@@ -31,11 +33,43 @@ jobs:
         run: sha256sum -c piwebcam-minimal.img.xz.sha256
 
       - name: Upload the image and checksum
+        id: image
         uses: actions/upload-artifact@v6
         with:
-          name: piwebcam-minimal
+          name: piwebcam-minimal-${{ github.run_number }}.${{ github.run_attempt }}
           path: |
             minimal/out/piwebcam-minimal.img.xz
             minimal/out/piwebcam-minimal.img.xz.sha256
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the build artifact
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify the release image
+        working-directory: release-assets
+        run: sha256sum -c piwebcam-minimal.img.xz.sha256
+
+      - name: Publish the image and checksum
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          gh release create "minimal-build-$version" \
+            piwebcam-minimal.img.xz piwebcam-minimal.img.xz.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Pi Webcam minimal image $version" \
+            --notes "Built from $GITHUB_SHA in [Actions run $GITHUB_RUN_NUMBER]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."

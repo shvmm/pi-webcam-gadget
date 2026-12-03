@@ -9,8 +9,9 @@ a system monitor.
 ## Build on GitHub
 
 In **Actions**, choose **Build minimal Pi Webcam image**, then select
-**Run workflow**. When the run completes, download the **piwebcam-minimal**
-artifact. It contains `piwebcam-minimal.img.xz` and its SHA-256 checksum.
+**Run workflow**. A successful run publishes both the image and its SHA-256
+checksum under [Releases](https://github.com/shvmm/pi-webcam-gadget/releases).
+The workflow run also keeps a downloadable artifact.
 
 Set your own Wi-Fi profiles in `piwebcam.txt` on the flashed card's
 **PIWEBCAM** partition.
