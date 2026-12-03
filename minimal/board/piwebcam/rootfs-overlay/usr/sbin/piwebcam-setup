@@ -1,0 +1,138 @@
+#!/usr/bin/python3
+"""Turns /boot/piwebcam.txt into runtime files under /run (the root fs is read-only):
+
+  /run/hostname, /run/hosts      hostname
+  /run/wpa_supplicant.conf       Wi-Fi profiles
+  /run/shadow                    root password (SSH / console login)
+  /run/piwebcam.env              values for shell scripts
+"""
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, "/opt/piwebcam")
+from piwebcam_conf import load_config, is_true  # noqa: E402
+
+
+def log(msg):
+    print(f"piwebcam-setup: {msg}", flush=True)
+
+
+def write(path, text, mode=0o644):
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def wpa_string(value):
+    # wpa_supplicant reads a quoted string up to the last quote on the line
+    return '"' + value.replace("\n", "").replace("\r", "") + '"'
+
+
+def hostname(cfg):
+    name = cfg["HOSTNAME"].strip().lower()
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", name):
+        log(f"invalid HOSTNAME {name!r}, using piwebcam")
+        name = "piwebcam"
+    write("/run/hostname", name + "\n")
+    write("/run/hosts", f"127.0.0.1\tlocalhost\n127.0.1.1\t{name}\n")
+
+
+def wifi(cfg):
+    profile_numbers = sorted(
+        (match[1] for key in cfg if (match := re.fullmatch(r"WIFI_SSID_([1-9][0-9]*)", key))),
+        key=lambda number: (len(number), number),
+    )
+    networks = []
+    for number in profile_numbers:
+        ssid = cfg[f"WIFI_SSID_{number}"].encode()
+        if not ssid:
+            continue
+        if len(ssid) > 32:
+            log(f"Wi-Fi profile {number}: SSID exceeds 32 bytes; skipped")
+            continue
+
+        pw = cfg.get(f"WIFI_PASSWORD_{number}", "")
+        if pw and not re.fullmatch(r"[0-9a-fA-F]{64}", pw):
+            if not 8 <= len(pw.encode()) <= 63 or re.search(r"[\x00-\x1f\x7f]", pw):
+                log(f"Wi-Fi profile {number}: invalid WPA password; skipped")
+                continue
+            pw = wpa_string(pw)
+
+        network = ["\tssid=" + ssid.hex()]
+        if is_true(cfg.get(f"WIFI_HIDDEN_{number}", "no")):
+            network.append("\tscan_ssid=1")
+        if pw:
+            network.extend(("\tkey_mgmt=WPA-PSK", "\tpsk=" + pw))
+        else:
+            network.append("\tkey_mgmt=NONE")
+        networks.append(network)
+
+    if not networks:
+        log("no usable numbered Wi-Fi profiles; Wi-Fi not configured")
+        write("/run/wpa_supplicant.conf", "", 0o600)
+        return
+
+    country = cfg["WIFI_COUNTRY"].strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}", country):
+        log(f"invalid WIFI_COUNTRY {country!r}, using US")
+        country = "US"
+    lines = ["ctrl_interface=/run/wpa_supplicant", f"country={country}"]
+    for offset, network in enumerate(networks):
+        lines.extend(("", "network={", f"\tpriority={len(networks) - offset}", *network, "}"))
+    write("/run/wpa_supplicant.conf", "\n".join(lines) + "\n", 0o600)
+    log(f"Wi-Fi configured with {len(networks)} profile(s) ({country})")
+
+
+def account(cfg):
+    pw = cfg.get("ROOT_PASSWORD") or cfg.get("PI_PASSWORD") or ""
+    with open("/etc/shadow.default") as f:
+        shadow = f.read().splitlines()
+    hashed = "*"
+    if pw:
+        r = subprocess.run(["mkpasswd", "-s", "-m", "sha512"], input=pw + "\n",
+                           capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            hashed = r.stdout.strip()
+        else:
+            log(f"mkpasswd failed: {r.stderr.strip()}")
+            pw = ""
+    out = []
+    for line in shadow:
+        parts = line.split(":")
+        if parts[0] == "root":
+            parts[1] = hashed
+            line = ":".join(parts)
+        out.append(line)
+    write("/run/shadow", "\n".join(out) + "\n", 0o600)
+    return bool(pw)
+
+
+def env(cfg, ssh):
+    name = re.sub(r"[^A-Za-z0-9 ._()-]", "", cfg["WEBCAM_NAME"])[:60] or "Pi Webcam"
+    maxpacket = cfg["USB_MAXPACKET"] if cfg["USB_MAXPACKET"] in ("1024", "2048", "3072") else "1024"
+    write("/run/piwebcam.env",
+          f"WEBCAM_NAME='{name}'\nUSB_MAXPACKET={maxpacket}\nSSH_ENABLED={'yes' if ssh else 'no'}\n")
+
+
+def main():
+    cfg = load_config()
+    for step in (hostname, wifi):
+        try:
+            step(cfg)
+        except Exception as e:  # noqa: BLE001
+            log(f"{step.__name__}: {e}")
+    ssh = False
+    try:
+        ssh = account(cfg)
+    except Exception as e:  # noqa: BLE001
+        log(f"account: {e}")
+    env(cfg, ssh)
+
+
+if __name__ == "__main__":
+    main()

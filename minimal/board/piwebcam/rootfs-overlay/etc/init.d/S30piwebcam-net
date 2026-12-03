@@ -1,0 +1,45 @@
+#!/bin/sh
+# Applies /boot/piwebcam.txt (hostname, Wi-Fi, SSH) and starts networking in the
+# background so the webcam does not wait for Wi-Fi.
+
+case "$1" in
+start)
+	ip link set lo up
+	/usr/sbin/piwebcam-setup || echo "piwebcam: settings could not be applied"
+	[ -s /run/hostname ] && hostname -F /run/hostname
+	. /run/piwebcam.env 2>/dev/null
+
+	if [ "$SSH_ENABLED" = "yes" ]; then
+		mkdir -p /data/dropbear
+		dropbear -R -P /run/dropbear.pid
+	fi
+
+	if [ -s /run/wpa_supplicant.conf ]; then
+		(
+			# brcmfmac needs a moment to load its firmware
+			n=0
+			while [ ! -d /sys/class/net/wlan0 ] && [ $n -lt 15 ]; do sleep 1; n=$((n + 1)); done
+			wpa_supplicant -B -D nl80211 -i wlan0 -c /run/wpa_supplicant.conf -P /run/wpa_supplicant.pid || exit
+			wpa_cli -B -p /run/wpa_supplicant -i wlan0 -P /run/wpa_cli.wlan0.pid -a /etc/init.d/S30piwebcam-net
+			udhcpc -b -S -i wlan0 -x "hostname:$(hostname)" -p /run/udhcpc.wlan0.pid
+			ntpd -p pool.ntp.org
+		) </dev/null >/dev/null 2>&1 &
+	fi
+	;;
+wlan0)
+	# wpa_cli calls this branch when association changes. Give a different
+	# network its own DHCP lease instead of retaining the previous address.
+	[ -s /run/udhcpc.wlan0.pid ] || exit 0
+	read -r pid < /run/udhcpc.wlan0.pid
+	case "$2" in
+	CONNECTED) kill -USR1 "$pid" 2>/dev/null ;;
+	DISCONNECTED) kill -USR2 "$pid" 2>/dev/null ;;
+	esac
+	;;
+stop)
+	for p in wpa_cli.wlan0 udhcpc.wlan0 wpa_supplicant dropbear mdnsd; do
+		[ -f /run/$p.pid ] && kill "$(cat /run/$p.pid)" 2>/dev/null
+	done
+	;;
+esac
+exit 0

@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pi Webcam</title>
+<style>
+  :root {
+    --bg: #f4f4f2; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66;
+    --line: #e1e0dc; --accent: #c2410c; --accent-text: #fff; --ok: #15803d; --warn: #b45309; --bad: #b91c1c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #141413; --panel: #1f1f1d; --text: #ecebe6; --muted: #9b9a94;
+      --line: #33332f; --accent: #f97316; --accent-text: #1b1b1b; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  .pill { font-size: 12px; padding: 3px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .pill.ok { color: var(--ok); border-color: currentColor; }
+  .pill.warn { color: var(--warn); border-color: currentColor; }
+  .spacer { flex: 1; }
+
+  main, .page-tabs { max-width: 1100px; margin: 0 auto; padding: 16px; }
+  .camera-layout { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) 320px; }
+  .tab-panel[hidden] { display: none; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .page-tabs { padding-bottom: 0; }
+  .tabs button { padding: 7px 12px; color: var(--muted); }
+  .tabs button[aria-selected="true"] { color: var(--accent); border-color: currentColor; font-weight: 650; }
+  .system-toolbar { display: flex; gap: 8px 12px; justify-content: space-between; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+  .system-updated { color: var(--muted); font-size: 13px; }
+  .system-grid { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .system-wide { grid-column: 1 / -1; }
+  .system-grid details + details { margin-top: 12px; }
+  .system-grid meter { width: 100%; height: 12px; }
+  .system-grid label { margin: 10px 0 2px; }
+  .system-table { width: 100%; overflow: auto; }
+  .system-table table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  .system-table th, .system-table td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  .system-table th { white-space: nowrap; color: var(--muted); }
+  .system-table td { overflow-wrap: anywhere; }
+  .system-grid pre { max-height: 290px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg);
+    font: 12px/1.45 ui-monospace, Consolas, monospace; padding: 10px; border-radius: 8px; }
+  @media (max-width: 860px) {
+    .camera-layout, .system-grid { grid-template-columns: minmax(0, 1fr); }
+  }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  .mode { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 14px; }
+  .mode button { border: 0; border-radius: 0; background: transparent; color: var(--text); padding: 11px; font-weight: 600; }
+  .mode button.active { background: var(--accent); color: var(--accent-text); }
+  .orientation { padding: 0; margin: 14px 0; border: 0; min-width: 0; }
+  .orientation legend { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  .orientation-options { display: flex; gap: 6px; flex-wrap: wrap; }
+  .orientation-options label { display: flex; gap: 6px; align-items: center; margin: 0; color: var(--text);
+    border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+  .orientation-options label:has(input:checked) { border-color: var(--accent); }
+  .orientation-options input { margin: 0; accent-color: var(--accent); }
+  .orientation:disabled { opacity: .6; }
+  button { font: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px; padding: 9px 14px; }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 650; }
+  .viewer { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
+  .viewer img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .viewer .msg { color: #bbb; text-align: center; padding: 20px; position: absolute; white-space: pre-line; }
+  .flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; transition: opacity .4s; }
+  .flash.on { opacity: .8; transition: none; }
+  .actions { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; align-items: center; }
+  .actions .primary { flex: 1; min-width: 180px; padding: 13px; font-size: 16px; }
+  .note { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+  .error { color: var(--bad); font-size: 14px; margin: 10px 0 0; white-space: pre-wrap; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4px; }
+  label output { float: right; color: var(--text); font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  select { width: 100%; font: inherit; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+  .check { display: flex; gap: 8px; align-items: center; color: var(--text); font-size: 14px; margin-top: 12px; }
+  .check input { accent-color: var(--accent); width: 16px; height: 16px; }
+  .info { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; }
+  .info dt { color: var(--muted); } .info dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .gallery { grid-column: 1 / -1; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+  .ph { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
+  .ph a.thumb { display: block; aspect-ratio: 16 / 9; background: #000; }
+  .ph img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .ph .meta { padding: 7px 9px; font-size: 12px; display: flex; gap: 8px; align-items: center; }
+  .ph .meta span { flex: 1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ph .meta a, .ph .meta button { font-size: 12px; padding: 3px 7px; color: var(--text); text-decoration: none; border: 1px solid var(--line); border-radius: 6px; background: transparent; }
+  .empty { color: var(--muted); font-size: 14px; }
+  .sys { display: flex; gap: 8px; margin-top: 14px; }
+  details summary { cursor: pointer; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
+  #log { margin: 12px 0 0; max-height: 360px; overflow: auto; font: 12px/1.45 ui-monospace, Consolas, monospace;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .sys button { flex: 1; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pi Webcam</h1>
+  <span class="pill" id="modePill">…</span>
+  <span class="pill" id="usbPill">USB …</span>
+  <span class="spacer"></span>
+  <span class="pill" id="tempPill"></span>
+</header>
+
+<nav class="tabs page-tabs" id="pageTabs" role="tablist" aria-label="Pi Webcam pages">
+  <button id="cameraTab" role="tab" aria-selected="true" aria-controls="cameraPanel">Camera</button>
+  <button id="systemTab" role="tab" aria-selected="false" aria-controls="systemPanel" tabindex="-1">System</button>
+</nav>
+
+<main>
+<div id="cameraPanel" class="camera-layout tab-panel" role="tabpanel" aria-labelledby="cameraTab">
+  <section>
+    <div class="mode" role="tablist">
+      <button id="btnWebcam" onclick="setMode('webcam')">Webcam</button>
+      <button id="btnPhoto" onclick="setMode('photo')">Photo (webcam paused)</button>
+    </div>
+    <fieldset class="orientation" id="webcamOrientation" aria-describedby="orientationNote" disabled>
+      <legend>Webcam orientation</legend>
+      <div class="orientation-options">
+        <label><input type="radio" name="webcam_orientation" value="normal" checked> Normal</label>
+        <label><input type="radio" name="webcam_orientation" value="horizontal"> Flip horizontal</label>
+        <label><input type="radio" name="webcam_orientation" value="vertical"> Flip vertical</label>
+        <label><input type="radio" name="webcam_orientation" value="rotate180"> Rotate 180°</label>
+      </div>
+      <p class="note" id="orientationNote">The USB webcam briefly reconnects when you change this.</p>
+    </fieldset>
+    <div class="viewer">
+      <img id="preview" alt="" hidden>
+      <div class="msg" id="viewerMsg">Loading…</div>
+      <div class="flash" id="flash"></div>
+    </div>
+    <div class="actions">
+      <button class="primary" id="btnCapture" onclick="capture()" disabled>Capture full-resolution photo</button>
+    </div>
+    <p class="error" id="err" hidden></p>
+    <p class="note" id="note"></p>
+  </section>
+
+  <section>
+    <h2>Photo settings</h2>
+    <label>Resolution</label>
+    <select id="resolution">
+      <option value="full">Full sensor</option>
+      <option value="half">Half (faster, smaller files)</option>
+    </select>
+    <label>Focus</label>
+    <select id="af_mode">
+      <option value="continuous">Continuous autofocus (refocus on capture)</option>
+      <option value="auto">Autofocus on capture only</option>
+      <option value="manual">Manual</option>
+    </select>
+    <div id="lensRow">
+      <label>Focus distance <output id="lens_position_out"></output></label>
+      <input type="range" id="lens_position" min="0" max="10" step="0.1">
+    </div>
+    <label>Exposure compensation <output id="ev_out"></output></label>
+    <input type="range" id="ev" min="-4" max="4" step="0.25">
+    <label>White balance</label>
+    <select id="awb">
+      <option value="auto">Auto</option><option value="daylight">Daylight</option><option value="cloudy">Cloudy</option>
+      <option value="indoor">Indoor</option><option value="fluorescent">Fluorescent</option>
+      <option value="tungsten">Tungsten</option><option value="incandescent">Incandescent</option>
+    </select>
+    <label>Saturation <output id="saturation_out"></output></label>
+    <input type="range" id="saturation" min="0" max="2" step="0.05">
+    <label>Contrast <output id="contrast_out"></output></label>
+    <input type="range" id="contrast" min="0" max="2" step="0.05">
+    <label>Sharpness <output id="sharpness_out"></output></label>
+    <input type="range" id="sharpness" min="0" max="4" step="0.1">
+    <label>JPEG quality <output id="quality_out"></output></label>
+    <input type="range" id="quality" min="50" max="100" step="1">
+    <label class="check"><input type="checkbox" id="raw"> Also save RAW (DNG)</label>
+    <label class="check"><input type="checkbox" id="rotate180"> Rotate 180°</label>
+    <p class="note">Tip: NoIR images look pink/purple in daylight. Saturation 0 gives clean black &amp; white. These settings apply to photo mode only.</p>
+
+    <h2 style="margin-top:20px">Device</h2>
+    <dl class="info" id="info"></dl>
+    <div class="sys">
+      <button onclick="system('reboot')">Reboot</button>
+      <button onclick="system('poweroff')">Shut down</button>
+    </div>
+  </section>
+
+  <section class="gallery">
+    <h2>Photos</h2>
+    <div class="grid" id="grid"></div>
+    <p class="empty" id="empty" hidden>No photos yet.</p>
+  </section>
+
+  <section class="gallery">
+    <details id="logs">
+      <summary>Log</summary>
+      <pre id="log">Loading…</pre>
+    </details>
+  </section>
+</div>
+
+<div id="systemPanel" class="tab-panel" role="tabpanel" aria-labelledby="systemTab" hidden>
+  <div class="system-toolbar">
+    <div class="tabs" id="systemTabs" role="tablist" aria-label="System information">
+      <button id="overviewTab" role="tab" aria-selected="true" aria-controls="systemOverview">Overview</button>
+      <button id="hardwareTab" role="tab" aria-selected="false" aria-controls="systemHardware" tabindex="-1">Hardware</button>
+      <button id="networkTab" role="tab" aria-selected="false" aria-controls="systemNetwork" tabindex="-1">Network</button>
+      <button id="servicesTab" role="tab" aria-selected="false" aria-controls="systemServices" tabindex="-1">Services</button>
+    </div>
+    <span class="system-updated" id="systemUpdated">Waiting for first update…</span>
+  </div>
+  <p class="error" id="systemError" role="status" hidden>System readings are unavailable. Retrying automatically.</p>
+
+  <div class="system-grid tab-panel" id="systemOverview" role="tabpanel" aria-labelledby="overviewTab">
+    <section><h2>Raspberry Pi</h2><dl class="info" id="sysIdentity"></dl></section>
+    <section>
+      <h2>Live readings</h2><dl class="info" id="sysHealth"></dl>
+      <label for="sysMemoryMeter">Memory used</label><meter id="sysMemoryMeter" hidden></meter>
+      <label for="sysStorageMeter">Photo storage used</label><meter id="sysStorageMeter" hidden></meter>
+    </section>
+    <section class="system-wide">
+      <details><summary>CPU, memory and I/O pressure</summary><pre id="sysPressure"></pre></details>
+    </section>
+  </div>
+
+  <div class="system-grid tab-panel" id="systemHardware" role="tabpanel" aria-labelledby="hardwareTab" hidden>
+    <section>
+      <h2>Processor and temperature</h2>
+      <dl class="info" id="sysThermals"></dl>
+      <div class="system-table"><table><thead><tr><th scope="col">Core</th><th scope="col">Usage</th></tr></thead><tbody id="sysCores"></tbody></table></div>
+      <details><summary>Clock speeds and governor</summary><div class="system-table"><table><thead><tr><th scope="col">Policy</th><th scope="col">Cores</th><th scope="col">Current</th><th scope="col">Minimum</th><th scope="col">Maximum</th><th scope="col">Governor</th></tr></thead><tbody id="sysClocks"></tbody></table></div></details>
+      <details><summary>CPU information</summary><pre id="sysCpuInfo"></pre></details>
+    </section>
+    <section>
+      <h2>Memory</h2><dl class="info" id="sysRam"></dl>
+      <details><summary>Memory counters</summary><pre id="sysMemoryDetails"></pre></details>
+      <details><summary>Loaded kernel modules</summary><pre id="sysModules"></pre></details>
+    </section>
+    <section class="system-wide">
+      <h2>Storage</h2><dl class="info" id="sysCard"></dl>
+      <div class="system-table"><table><thead><tr><th scope="col">Mount</th><th scope="col">Device</th><th scope="col">Filesystem</th><th scope="col">Access</th><th scope="col">Used</th><th scope="col">Free</th><th scope="col">Total</th></tr></thead><tbody id="sysVolumes"></tbody></table></div>
+      <details><summary>Mount options</summary><pre id="sysMountOptions"></pre></details>
+      <details><summary>SD card I/O counters</summary><pre id="sysDiskIO"></pre></details>
+    </section>
+    <section class="system-wide">
+      <details><summary>USB hardware attached to the Pi</summary><div class="system-table"><table><thead><tr><th scope="col">Bus address</th><th scope="col">Vendor:product</th><th scope="col">Device</th><th scope="col">Speed</th></tr></thead><tbody id="sysDevices"></tbody></table></div></details>
+    </section>
+  </div>
+
+  <div class="system-grid tab-panel" id="systemNetwork" role="tabpanel" aria-labelledby="networkTab" hidden>
+    <section class="system-wide">
+      <h2>Interfaces</h2>
+      <div class="system-table"><table><thead><tr><th scope="col">Interface</th><th scope="col">Link</th><th scope="col">MAC address</th><th scope="col">MTU</th><th scope="col">IP addresses</th><th scope="col">Wi-Fi signal</th></tr></thead><tbody id="sysLinks"></tbody></table></div>
+    </section>
+    <section class="system-wide">
+      <h2>Traffic</h2>
+      <div class="system-table"><table><thead><tr><th scope="col">Interface</th><th scope="col">Receive rate</th><th scope="col">Send rate</th><th scope="col">Received</th><th scope="col">Sent</th><th scope="col">RX packets</th><th scope="col">TX packets</th><th scope="col">Errors RX / TX</th><th scope="col">Drops RX / TX</th></tr></thead><tbody id="sysTraffic"></tbody></table></div>
+    </section>
+    <section class="system-wide">
+      <details><summary>Routes and DNS</summary><dl class="info" id="sysDns"></dl><pre id="sysRoutes"></pre></details>
+    </section>
+  </div>
+
+  <div class="system-grid tab-panel" id="systemServices" role="tabpanel" aria-labelledby="servicesTab" hidden>
+    <section>
+      <h2>Camera and USB webcam</h2><dl class="info" id="sysCamera"></dl>
+      <details><summary>Media devices</summary><div class="system-table"><table><thead><tr><th scope="col">Node</th><th scope="col">Name</th></tr></thead><tbody id="sysMedia"></tbody></table></div></details>
+    </section>
+    <section>
+      <h2>Processes</h2><dl class="info"><dt>Processes reported</dt><dd id="sysProcessCount">—</dd></dl>
+      <details><summary>Process list</summary><div class="system-table"><table><thead><tr><th scope="col">PID</th><th scope="col">Name</th><th scope="col">State</th><th scope="col">CPU time</th><th scope="col">Resident memory</th></tr></thead><tbody id="sysProcesses"></tbody></table></div></details>
+    </section>
+    <section class="system-wide">
+      <details id="systemLogs"><summary>Recent webcam and kernel log</summary><pre id="systemLogText">Loading…</pre></details>
+    </section>
+  </div>
+</div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let status = null, busy = false, photosKey = '', pendingOrientation = null;
+const orientations = [...document.querySelectorAll('input[name="webcam_orientation"]')];
+const sliders = { lens_position: v => (v == 0 ? '∞' : (100 / v).toFixed(0) + ' cm'), ev: v => (v > 0 ? '+' : '') + Number(v).toFixed(2),
+  saturation: v => Number(v).toFixed(2), contrast: v => Number(v).toFixed(2), sharpness: v => Number(v).toFixed(1), quality: v => v };
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  let data = {};
+  try { data = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+
+function showError(msg) { const e = $('err'); e.hidden = !msg; e.textContent = msg || ''; }
+function fmtBytes(b) { return b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(1) + ' MB'; }
+
+function render(s) {
+  status = s;
+  const photo = s.mode === 'photo', switching = s.mode === 'switching';
+  $('btnWebcam').classList.toggle('active', s.mode === 'webcam');
+  $('btnPhoto').classList.toggle('active', photo);
+  $('btnWebcam').disabled = $('btnPhoto').disabled = switching || busy;
+  $('modePill').textContent = switching ? 'Switching…' : photo ? 'Photo mode' : 'Webcam on';
+  $('modePill').className = 'pill ' + (photo ? 'warn' : s.mode === 'webcam' ? 'ok' : '');
+  const usbOk = s.usb === 'configured';
+  const uvcBad = s.mode === 'webcam' && s.uvc_service !== 'active';
+  $('usbPill').textContent = uvcBad ? 'Webcam service: ' + s.uvc_service :
+    s.mode === 'webcam' ? (usbOk ? 'USB: connected to computer' : 'USB: ' + s.usb) : 'USB: webcam paused';
+  $('usbPill').className = 'pill ' + (uvcBad ? 'warn' : s.mode === 'webcam' && usbOk ? 'ok' : '');
+  $('tempPill').textContent = s.temp ? s.temp + ' °C' : '';
+  $('btnCapture').disabled = !photo || busy || !!s.busy;
+
+  const img = $('preview');
+  if (photo && !$('cameraPanel').hidden) {
+    if (img.hidden) { img.src = '/stream.mjpg?' + Date.now(); img.hidden = false; }
+    $('viewerMsg').hidden = true;
+  } else {
+    if (!img.hidden) { img.removeAttribute('src'); img.hidden = true; }
+    $('viewerMsg').hidden = false;
+    $('viewerMsg').textContent = switching ? 'Switching…' :
+      'The camera is streaming to your computer as a USB webcam.\nSwitch to Photo mode to pause it and take full-resolution pictures.';
+  }
+  $('note').textContent = photo ? 'The webcam is disconnected from your computer while in photo mode.' : '';
+  if (s.error) showError(s.error);
+
+  const st = s.settings;
+  $('webcamOrientation').hidden = photo;
+  $('webcamOrientation').disabled = switching || busy || pendingOrientation !== null;
+  const orientation = pendingOrientation ?? st.webcam_orientation ?? 'normal';
+  for (const input of orientations) input.checked = input.value === orientation;
+  for (const k of ['resolution', 'af_mode', 'awb']) if (document.activeElement !== $(k)) $(k).value = st[k];
+  for (const k of Object.keys(sliders)) if (document.activeElement !== $(k)) { $(k).value = st[k]; $(k + '_out').textContent = sliders[k](st[k]); }
+  $('raw').checked = st.raw; $('rotate180').checked = st.rotate180;
+  $('lensRow').hidden = st.af_mode !== 'manual';
+
+  const info = [['Camera', s.model || '—'], ['Sensor', s.sensor ? s.sensor.join(' × ') : '—'], ['Host', s.hostname + '.local'],
+    ['IP', s.ip || '—'], ['Free space', fmtBytes(s.disk_free)]];
+  $('info').innerHTML = info.map(([k, v]) => `<dt>${k}</dt><dd>${String(v).replace(/</g, '&lt;')}</dd>`).join('');
+}
+
+async function refresh() {
+  try { render(await api('/api/status')); } catch (e) { $('modePill').textContent = 'Offline'; }
+}
+
+async function loadPhotos() {
+  const list = await api('/api/photos');
+  const key = list.map(p => p.name).join();
+  if (key === photosKey) return;
+  photosKey = key;
+  $('empty').hidden = list.length > 0;
+  $('grid').innerHTML = list.map(p => `
+    <div class="ph">
+      <a class="thumb" href="/photos/${p.name}" target="_blank"><img loading="lazy" src="/thumbs/${p.name}" alt=""></a>
+      <div class="meta"><span title="${p.name}">${new Date(p.time * 1000).toLocaleString()} · ${fmtBytes(p.bytes)}</span>
+        <a href="/photos/${p.name}?download" title="Download JPEG">JPG</a>
+        ${p.dng ? `<a href="/photos/${p.dng}" title="Download RAW">DNG</a>` : ''}
+        <button onclick="del('${p.name}')" title="Delete">✕</button></div>
+    </div>`).join('');
+}
+
+async function setMode(mode) {
+  if (busy || (status && status.mode === mode)) return;
+  busy = true; showError('');
+  render({ ...status, mode: 'switching' });
+  try { render(await post('/api/mode', { mode })); }
+  catch (e) { showError(e.message); }
+  busy = false; refresh();
+}
+
+async function capture() {
+  busy = true; showError(''); $('btnCapture').disabled = true;
+  $('btnCapture').textContent = 'Capturing…';
+  try {
+    const r = await post('/api/capture');
+    $('flash').classList.add('on'); setTimeout(() => $('flash').classList.remove('on'), 50);
+    $('note').textContent = `Saved ${r.file} (${r.size.join(' × ')})`;
+    photosKey = ''; await loadPhotos();
+  } catch (e) { showError(e.message); }
+  $('btnCapture').textContent = 'Capture full-resolution photo';
+  busy = false; refresh();
+}
+
+async function loadLog() {
+  try {
+    const r = await fetch('/api/log');
+    const pre = $('log');
+    const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+    pre.textContent = await r.text();
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+  } catch (e) {}
+}
+let logTimer;
+$('logs').addEventListener('toggle', () => {
+  clearInterval(logTimer);
+  if ($('logs').open) { loadLog(); logTimer = setInterval(loadLog, 3000); }
+});
+
+async function del(name) {
+  if (!confirm('Delete ' + name + '?')) return;
+  await api('/api/photos/' + encodeURIComponent(name), { method: 'DELETE' });
+  photosKey = ''; loadPhotos();
+}
+
+async function system(action) {
+  if (!confirm(action === 'reboot' ? 'Reboot the Pi?' : 'Shut down the Pi? You will need to unplug and replug it to start it again.')) return;
+  await post('/api/system', { action });
+  $('modePill').textContent = action === 'reboot' ? 'Rebooting…' : 'Shut down';
+}
+
+async function setWebcamOrientation(value) {
+  if (pendingOrientation !== null || !status) return;
+  pendingOrientation = value;
+  showError('');
+  render(status);
+  try {
+    const settings = await post('/api/settings', { webcam_orientation: value });
+    render({ ...status, settings });
+  } catch (e) {
+    showError(e.message);
+  } finally {
+    pendingOrientation = null;
+    render(status);
+  }
+}
+for (const input of orientations) {
+  input.addEventListener('change', () => {
+    if (input.checked) setWebcamOrientation(input.value);
+  });
+}
+
+let saveTimer;
+function saveSetting(k, v) {
+  if (sliders[k]) $(k + '_out').textContent = sliders[k](v);
+  if (k === 'af_mode') $('lensRow').hidden = v !== 'manual';
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try { const st = await post('/api/settings', { [k]: v }); if (status) render({ ...status, settings: st }); }
+    catch (e) { showError(e.message); }
+  }, 150);
+}
+for (const k of ['resolution', 'af_mode', 'awb']) $(k).addEventListener('change', e => saveSetting(k, e.target.value));
+for (const k of Object.keys(sliders)) $(k).addEventListener('input', e => saveSetting(k, Number(e.target.value)));
+for (const k of ['raw', 'rotate180']) $(k).addEventListener('change', e => saveSetting(k, e.target.checked));
+
+refresh(); loadPhotos();
+setInterval(refresh, 3000);
+setInterval(loadPhotos, 15000);
+</script>
+<script src="/system.js" defer></script>
+</body>
+</html>

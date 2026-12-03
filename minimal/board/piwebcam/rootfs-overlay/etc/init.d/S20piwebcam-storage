@@ -1,0 +1,32 @@
+#!/bin/sh
+# Mounts the boot partition (settings, read-only) at /boot and the data partition
+# (photos) at /data. On first boot the data partition is grown to fill the card.
+
+DISK=/dev/mmcblk0
+DATA=${DISK}p3
+
+case "$1" in
+start)
+	mount -t vfat -o ro,noatime "${DISK}p1" /boot || echo "piwebcam: cannot mount boot partition"
+
+	/usr/sbin/piwebcam-growpart "$DISK" 3
+	case $? in
+		0) echo "piwebcam: data partition enlarged, rebooting once"; sync; reboot -f ;;
+	esac
+
+	if ! mount -t ext4 -o noatime "$DATA" /data; then
+		echo "piwebcam: /data damaged, repairing"
+		e2fsck -fy "$DATA"
+		mount -t ext4 -o noatime "$DATA" /data || mount -t tmpfs -o size=64m tmpfs /data
+	fi
+	# Grow the filesystem to the partition size (no-op once done; works while mounted)
+	resize2fs "$DATA" >/dev/null 2>&1
+	mkdir -p /data/photos /data/thumbs /data/dropbear
+	;;
+stop)
+	sync
+	umount /data 2>/dev/null
+	umount /boot 2>/dev/null
+	;;
+esac
+exit 0

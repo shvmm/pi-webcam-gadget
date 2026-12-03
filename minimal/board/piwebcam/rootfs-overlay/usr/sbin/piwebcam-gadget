@@ -1,0 +1,130 @@
+#!/bin/sh
+# Creates / removes the USB UVC (webcam) gadget through configfs.
+# Usage: piwebcam-gadget start|stop
+# Settings come from /run/piwebcam.env (written from /boot/piwebcam.txt at boot).
+
+[ -r /run/piwebcam.env ] && . /run/piwebcam.env
+
+GADGET=/sys/kernel/config/usb_gadget/piwebcam
+FUNC=uvc.0
+F=$GADGET/functions/$FUNC
+NAME="${WEBCAM_NAME:-Pi Zero NoIR Webcam}"
+MAXPACKET="${USB_MAXPACKET:-1024}"
+
+# create_frame <format-dir> <width> <height> <interval>...   (intervals in 100 ns units, first = default)
+create_frame() {
+	fmt=$1 w=$2 h=$3
+	shift 3
+	d=$F/streaming/$fmt/${h}p_${w}
+	mkdir -p "$d"
+	echo "$w" > "$d/wWidth"
+	echo "$h" > "$d/wHeight"
+	echo $((w * h * 2)) > "$d/dwMaxVideoFrameBufferSize"
+	echo "$1" > "$d/dwDefaultFrameInterval"
+	fastest=$1
+	for i in "$@"; do
+		if [ "$i" -lt "$fastest" ]; then fastest=$i; fi
+	done
+	echo $((w * h * 16)) > "$d/dwMinBitRate"
+	echo $((w * h * 16 * (10000000 / fastest))) > "$d/dwMaxBitRate"
+	printf '%s\n' "$@" > "$d/dwFrameInterval"
+}
+
+stop_gadget() {
+	[ -d "$GADGET" ] || return 0
+	echo "" > "$GADGET/UDC" 2>/dev/null
+	rm -f "$GADGET/configs/c.1/$FUNC"
+	if [ -d "$F" ]; then
+		rm -f "$F"/control/class/*/h "$F"/streaming/class/*/h
+		rm -f "$F/streaming/header/h/u" "$F/streaming/header/h/m"
+		for d in "$F"/streaming/uncompressed/u/*/ "$F"/streaming/mjpeg/m/*/; do
+			[ -d "$d" ] && rmdir "$d"
+		done
+		rmdir "$F/streaming/uncompressed/u" "$F/streaming/mjpeg/m" \
+		      "$F/streaming/header/h" "$F/control/header/h" "$F" 2>/dev/null
+	fi
+	rmdir "$GADGET/configs/c.1/strings/0x409" "$GADGET/configs/c.1" \
+	      "$GADGET/strings/0x409" "$GADGET" 2>/dev/null
+	return 0
+}
+
+start_gadget() {
+	for module in libcomposite usb_f_uvc dwc2; do
+		if ! modprobe "$module"; then
+			echo "piwebcam-gadget: failed to load kernel module $module" >&2
+			return 1
+		fi
+	done
+	mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+
+	udc=""
+	n=0
+	while [ $n -lt 10 ]; do
+		udc=$(ls /sys/class/udc 2>/dev/null | head -n1)
+		[ -n "$udc" ] && break
+		sleep 1
+		n=$((n + 1))
+	done
+	if [ -z "$udc" ]; then
+		echo "piwebcam-gadget: no USB device controller (is dtoverlay=dwc2,dr_mode=peripheral set?)" >&2
+		exit 1
+	fi
+
+	stop_gadget
+	set -e
+
+	mkdir -p "$GADGET"
+	echo 0x1d6b > "$GADGET/idVendor"    # Linux Foundation
+	echo 0x0104 > "$GADGET/idProduct"   # Multifunction Composite Gadget
+	echo 0x0100 > "$GADGET/bcdDevice"
+	echo 0x0200 > "$GADGET/bcdUSB"
+	# Interface Association Descriptor class codes (needed by Windows for UVC)
+	echo 0xEF > "$GADGET/bDeviceClass"
+	echo 0x02 > "$GADGET/bDeviceSubClass"
+	echo 0x01 > "$GADGET/bDeviceProtocol"
+
+	serial=$(awk '/^Serial/ {print $3}' /proc/cpuinfo)
+	mkdir -p "$GADGET/strings/0x409"
+	echo "${serial:-0000000000000000}" > "$GADGET/strings/0x409/serialnumber"
+	echo "Raspberry Pi" > "$GADGET/strings/0x409/manufacturer"
+	echo "$NAME" > "$GADGET/strings/0x409/product"
+
+	mkdir -p "$GADGET/configs/c.1/strings/0x409"
+	echo "Webcam" > "$GADGET/configs/c.1/strings/0x409/configuration"
+	echo 500 > "$GADGET/configs/c.1/MaxPower"
+
+	mkdir -p "$F"
+	# Uncompressed YUYV (bandwidth-limited, so small sizes / low rates)
+	create_frame uncompressed/u 640 360 333333 666666 1000000
+	create_frame uncompressed/u 1280 720 1000000 2000000
+	# MJPEG
+	create_frame mjpeg/m 1920 1080 333333 666666 1000000
+	create_frame mjpeg/m 1280 720 333333 666666 1000000
+	create_frame mjpeg/m 640 480 333333 666666 1000000
+	create_frame mjpeg/m 640 360 333333 666666 1000000
+
+	# configfs resolves symlink targets from the current directory, so use absolute paths
+	mkdir -p "$F/streaming/header/h"
+	ln -s "$F/streaming/uncompressed/u" "$F/streaming/header/h/u"
+	ln -s "$F/streaming/mjpeg/m" "$F/streaming/header/h/m"
+	ln -s "$F/streaming/header/h" "$F/streaming/class/fs/h"
+	ln -s "$F/streaming/header/h" "$F/streaming/class/hs/h"
+	ln -s "$F/streaming/header/h" "$F/streaming/class/ss/h"
+
+	mkdir -p "$F/control/header/h"
+	ln -s "$F/control/header/h" "$F/control/class/fs/h"
+	ln -s "$F/control/header/h" "$F/control/class/ss/h"
+
+	echo "$MAXPACKET" > "$F/streaming_maxpacket"
+	if [ -e "$F/function_name" ]; then echo "$NAME" > "$F/function_name"; fi
+
+	ln -s "$F" "$GADGET/configs/c.1/$FUNC"
+	echo "$udc" > "$GADGET/UDC"
+	echo "piwebcam-gadget: bound to $udc"
+}
+
+case "$1" in
+	start) start_gadget ;;
+	stop) stop_gadget ;;
+	*) echo "Usage: $0 start|stop" >&2; exit 2 ;;
+esac

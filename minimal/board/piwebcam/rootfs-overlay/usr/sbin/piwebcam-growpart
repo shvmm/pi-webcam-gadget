@@ -1,0 +1,57 @@
+#!/usr/bin/python3
+"""Grow the last MBR partition to the end of the disk.
+
+  piwebcam-growpart /dev/mmcblk0 3
+
+Exit status: 0 = partition table changed (reboot needed), 1 = nothing to do, 2 = error.
+"""
+import os
+import struct
+import sys
+
+SLACK = 32 * 2048  # don't bother for less than 32 MiB
+
+
+def main():
+    disk, num = sys.argv[1], int(sys.argv[2])
+    name = os.path.basename(disk)
+    with open(f"/sys/block/{name}/size") as f:
+        disk_sectors = int(f.read())
+    fd = os.open(disk, os.O_RDWR | os.O_SYNC)
+    try:
+        mbr = bytearray(os.pread(fd, 512, 0))
+        if mbr[510:512] != b"\x55\xaa":
+            print("growpart: no MBR signature")
+            return 2
+        entries = []
+        for i in range(4):
+            off = 446 + 16 * i
+            ptype = mbr[off + 4]
+            start, size = struct.unpack_from("<II", mbr, off + 8)
+            entries.append((ptype, start, size))
+        ptype, start, size = entries[num - 1]
+        if ptype == 0 or start == 0:
+            print(f"growpart: partition {num} not found")
+            return 2
+        if any(e[0] and e[1] > start for e in entries):
+            print(f"growpart: partition {num} is not the last one")
+            return 2
+        new_size = min(disk_sectors - start, 0xFFFFFFFF)
+        new_size -= new_size % 2048  # keep the end MiB-aligned
+        if new_size <= size + SLACK:
+            return 1
+        struct.pack_into("<I", mbr, 446 + 16 * (num - 1) + 12, new_size)
+        os.pwrite(fd, bytes(mbr), 0)
+        os.fsync(fd)
+        print(f"growpart: partition {num}: {size} -> {new_size} sectors")
+        return 0
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as e:  # noqa: BLE001
+        print(f"growpart: {e}")
+        sys.exit(2)

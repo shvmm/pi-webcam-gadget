@@ -1,0 +1,12 @@
+#!/bin/sh
+
+[ "$1" = start ] || exit 0
+
+# Load the VC4 image signal processor on mdev-based boots.
+modprobe bcm2835_isp || exit 1
+
+# Raspberry Pi camera tools expect the older linux,cma name for the CMA heap.
+heap=/dev/dma_heap
+if [ -c "$heap/default_cma_region" ] && [ ! -e "$heap/linux,cma" ] && [ ! -L "$heap/linux,cma" ]; then
+	ln -s default_cma_region "$heap/linux,cma"
+fi

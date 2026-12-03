@@ -1,0 +1,20 @@
+core: Don't overwrite request controls
+
+Backport the Raspberry Pi rpicam-apps fix for libcamera 0.7. Merge the pending
+controls into the request's camera-owned list, then clear the pending list.
+
+Upstream: https://github.com/raspberrypi/rpicam-apps/commit/5bf5f80
+
+diff --git a/core/rpicam_app.cpp b/core/rpicam_app.cpp
+--- a/core/rpicam_app.cpp
++++ b/core/rpicam_app.cpp
+@@ -895,7 +895,8 @@
+ 
+ 	{
+ 		std::lock_guard<std::mutex> lock(control_mutex_);
+-		request->controls() = std::move(controls_);
++		request->controls().merge(controls_, ControlList::MergePolicy::OverwriteExisting);
++		controls_.clear();
+ 	}
+ 
+ 	if (camera_->queueRequest(request) < 0)

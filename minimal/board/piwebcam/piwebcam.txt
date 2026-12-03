@@ -1,0 +1,34 @@
+# ===================== Pi Webcam settings =====================
+# Edit this file on the SD card (the "PIWEBCAM" drive), save, eject,
+# then put the card in the Pi. Changes are applied at every boot.
+# Write values without quotes, e.g. WIFI_SSID_1=My Home WiFi
+
+# --- Wi-Fi (2.4 GHz only on the Pi Zero 2 W) ---
+# Lower profile numbers have higher priority. Leave unused SSIDs blank.
+# Add profiles with matching suffixes (_3, _4, ...). A blank password means open Wi-Fi.
+WIFI_SSID_1=
+WIFI_PASSWORD_1=
+WIFI_HIDDEN_1=no
+
+WIFI_SSID_2=
+WIFI_PASSWORD_2=
+WIFI_HIDDEN_2=no
+
+# Two-letter country code (US, GB, DE, IN, ...)
+WIFI_COUNTRY=US
+
+# --- Network name ---
+# The control page will be at http://<HOSTNAME>.local
+HOSTNAME=piwebcam
+
+# --- Security (optional) ---
+# Password for the web control page (user name: anything). Blank = no password.
+WEB_PASSWORD=
+# Password for SSH login as "root". Setting it turns SSH on. Blank = SSH stays off.
+ROOT_PASSWORD=
+
+# --- Webcam ---
+# Name your computer shows for the webcam
+WEBCAM_NAME=Pi Zero NoIR Webcam
+# USB packet size: 1024 (most compatible), 2048 or 3072 (more bandwidth)
+USB_MAXPACKET=1024

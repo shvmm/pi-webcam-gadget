@@ -1,0 +1,44 @@
+name: Build minimal Pi Webcam image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      WORK: ${{ runner.temp }}/piwebcam-build
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc build-essential bzip2 cpio file git perl python3 rsync unzip wget xz-utils
+
+      - name: Build the SD-card image
+        working-directory: minimal
+        run: bash ./build.sh
+
+      - name: Verify the image checksum
+        working-directory: minimal/out
+        run: sha256sum -c piwebcam-minimal.img.xz.sha256
+
+      - name: Upload the image and checksum
+        uses: actions/upload-artifact@v6
+        with:
+          name: piwebcam-minimal
+          path: |
+            minimal/out/piwebcam-minimal.img.xz
+            minimal/out/piwebcam-minimal.img.xz.sha256
+          if-no-files-found: error
+          compression-level: 0

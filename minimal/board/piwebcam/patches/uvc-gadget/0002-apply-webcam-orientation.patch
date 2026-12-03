@@ -1,0 +1,47 @@
+Subject: [PATCH] libcamera-source: apply Pi Webcam orientation
+
+Set the camera orientation before validation so native sensor flips
+affect the captured buffers sent to Windows over USB.
+
+--- a/lib/libcamera-source.cpp
++++ b/lib/libcamera-source.cpp
+@@ -179,6 +179,20 @@
+ 	delete src;
+ }
+ 
++static Orientation webcam_orientation()
++{
++	const char *value = getenv("PIWEBCAM_UVC_ORIENTATION");
++	if (!value)
++		return Orientation::Rotate0;
++	if (strcmp(value, "horizontal") == 0)
++		return Orientation::Rotate0Mirror;
++	if (strcmp(value, "vertical") == 0)
++		return Orientation::Rotate180Mirror;
++	if (strcmp(value, "rotate180") == 0)
++		return Orientation::Rotate180;
++	return Orientation::Rotate0;
++}
++
+ static int libcamera_source_set_format(struct video_source *s,
+ 				       struct v4l2_pix_format *fmt)
+ {
+@@ -189,6 +203,8 @@
+ 	streamConfig.size.width = fmt->width;
+ 	streamConfig.size.height = fmt->height;
+ 	streamConfig.pixelFormat = PixelFormat(chosen_pixelformat);
++	const Orientation requested_orientation = webcam_orientation();
++	src->config->orientation = requested_orientation;
+ 
+ 	src->config->validate();
+ 
+@@ -214,6 +230,9 @@
+ 	if (fmt->pixelformat != streamConfig.pixelFormat.fourcc())
+ 		std::cerr << "Warning: set_format: Requested format unavailable" << std::endl;
+ 
++	if (src->config->orientation != requested_orientation)
++		std::cerr << "Camera could not apply webcam orientation " << requested_orientation << std::endl;
++	std::cout << "Webcam orientation: " << src->config->orientation << std::endl;
+ 	std::cout << "setting format to " << streamConfig.toString() << std::endl;
+ 
+ 	/*

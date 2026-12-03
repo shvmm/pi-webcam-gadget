@@ -1,0 +1,12 @@
+config BR2_PACKAGE_UVC_GADGET
+	bool "uvc-gadget"
+	depends on BR2_PACKAGE_LIBCAMERA_ARCH_SUPPORTS
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	select BR2_PACKAGE_LIBCAMERA
+	select BR2_PACKAGE_JPEG
+	help
+	  Userspace side of a Linux USB Video Class gadget, streaming
+	  from a libcamera camera (software MJPEG encoding).
+
+	  https://gitlab.freedesktop.org/camera/uvc-gadget

@@ -1,0 +1,12 @@
+#!/bin/sh
+# udhcpc hook: (re)announce <hostname>.local over mDNS whenever we get an address.
+case "$1" in
+bound|renew)
+	if [ -f /run/mdnsd.pid ] && kill -0 "$(cat /run/mdnsd.pid)" 2>/dev/null; then
+		kill -HUP "$(cat /run/mdnsd.pid)"
+	else
+		start-stop-daemon -S -q -b -m -p /run/mdnsd.pid -x /usr/sbin/mdnsd -- -n -i wlan0
+	fi
+	;;
+esac
+exit 0
