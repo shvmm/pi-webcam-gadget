@@ -1,0 +1,8 @@
+config BR2_PACKAGE_PIWEBCAM_TV
+	bool "piwebcam-tv"
+	depends on BR2_aarch64
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on !BR2_STATIC_LIBS
+	help
+	  Switch the legacy composite display mode and render the camera
+	  preview to the Linux framebuffer.

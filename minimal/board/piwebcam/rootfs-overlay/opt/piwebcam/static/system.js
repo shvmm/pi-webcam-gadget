@@ -143,7 +143,8 @@ function renderSystem(s) {
   printSystem('sysDns', [['Name servers', s.network.dns.join(', ') || '—']]);
   $('sysRoutes').textContent = 'IPv4\n' + (s.network.routes4.join('\n') || 'None reported') +
     '\n\nIPv6\n' + (s.network.routes6.join('\n') || 'None reported');
-  printSystem('sysCamera', [['Mode', s.camera.mode], ['Camera', s.camera.model || '—'],
+  const cameraMode = {webcam: 'Webcam', photo: 'Camera', screen: 'Screen', switching: 'Switching'};
+  printSystem('sysCamera', [['Mode', cameraMode[s.camera.mode] || s.camera.mode], ['Camera', s.camera.model || '—'],
     ['Sensor resolution', s.camera.sensor?.join(' × ') || '—'], ['USB', s.camera.usb],
     ['Webcam service', s.camera.uvc_service], ['Current task', s.camera.busy || 'Idle'], ['Error', s.camera.error || 'None']]);
   systemTable('sysMedia', s.hardware.media.map(d => [d.node, d.name || '—']));

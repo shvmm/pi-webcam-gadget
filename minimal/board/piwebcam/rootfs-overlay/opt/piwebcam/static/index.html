@@ -49,7 +49,7 @@
   }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
   h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
-  .mode { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 14px; }
+  .mode { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 14px; }
   .mode button { border: 0; border-radius: 0; background: transparent; color: var(--text); padding: 11px; font-weight: 600; }
   .mode button.active { background: var(--accent); color: var(--accent-text); }
   .orientation { padding: 0; margin: 14px 0; border: 0; min-width: 0; }
@@ -114,9 +114,10 @@
 <main>
 <div id="cameraPanel" class="camera-layout tab-panel" role="tabpanel" aria-labelledby="cameraTab">
   <section>
-    <div class="mode" role="tablist">
-      <button id="btnWebcam" onclick="setMode('webcam')">Webcam</button>
-      <button id="btnPhoto" onclick="setMode('photo')">Photo (webcam paused)</button>
+    <div class="mode" role="group" aria-label="Camera mode">
+      <button id="btnWebcam" aria-pressed="false" onclick="setMode('webcam')" disabled>Webcam</button>
+      <button id="btnPhoto" aria-pressed="false" onclick="setMode('photo')" disabled>Camera</button>
+      <button id="btnScreen" aria-pressed="false" onclick="setMode('screen')" disabled>Screen</button>
     </div>
     <fieldset class="orientation" id="webcamOrientation" aria-describedby="orientationNote" disabled>
       <legend>Webcam orientation</legend>
@@ -141,7 +142,7 @@
   </section>
 
   <section>
-    <h2>Photo settings</h2>
+    <h2>Camera settings</h2>
     <label>Resolution</label>
     <select id="resolution">
       <option value="full">Full sensor</option>
@@ -175,10 +176,13 @@
     <input type="range" id="quality" min="50" max="100" step="1">
     <label class="check"><input type="checkbox" id="raw"> Also save RAW (DNG)</label>
     <label class="check"><input type="checkbox" id="rotate180"> Rotate 180°</label>
-    <p class="note">Tip: NoIR images look pink/purple in daylight. Saturation 0 gives clean black &amp; white. These settings apply to photo mode only.</p>
+    <p class="note">Focus, exposure, and image adjustments apply in Camera and Screen modes.</p>
 
     <h2 style="margin-top:20px">Device</h2>
     <dl class="info" id="info"></dl>
+    <h2>Composite TV output</h2>
+    <button type="button" id="nextTvMode" aria-describedby="tvModeStatus" disabled>Next TV mode</button>
+    <p class="note" id="tvModeStatus" role="status">Checking composite output…</p>
     <div class="sys">
       <button onclick="system('reboot')">Reboot</button>
       <button onclick="system('poweroff')">Shut down</button>
@@ -279,7 +283,8 @@
 
 <script>
 const $ = id => document.getElementById(id);
-let status = null, busy = false, photosKey = '', pendingOrientation = null;
+let status = null, busy = false, pendingOrientation = null;
+let photosKey = null, photosRequest = 0;
 const orientations = [...document.querySelectorAll('input[name="webcam_orientation"]')];
 const sliders = { lens_position: v => (v == 0 ? '∞' : (100 / v).toFixed(0) + ' cm'), ev: v => (v > 0 ? '+' : '') + Number(v).toFixed(2),
   saturation: v => Number(v).toFixed(2), contrast: v => Number(v).toFixed(2), sharpness: v => Number(v).toFixed(1), quality: v => v };
@@ -293,17 +298,48 @@ async function api(path, opts = {}) {
 }
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
 
+async function updateTvMode(requested) {
+  const button = $('nextTvMode');
+  const message = $('tvModeStatus');
+  button.disabled = true;
+  if (requested !== undefined) message.textContent = 'Switching composite output…';
+  try {
+    const tv = requested === undefined ? await api('/api/tv') : await post('/api/tv', { mode: requested });
+    button.dataset.mode = tv.next.id;
+    button.textContent = 'Next TV mode · ' + tv.next.name;
+    message.textContent = 'Current Pi output · ' + tv.mode + '. Check the TV’s Info display.';
+    button.disabled = false;
+  } catch (e) {
+    message.textContent = e.message;
+    if (requested !== undefined) {
+      button.textContent = 'Check TV mode';
+      delete button.dataset.mode;
+      button.disabled = false;
+    }
+  }
+}
+
+$('nextTvMode').addEventListener('click', event => {
+  const mode = event.currentTarget.dataset.mode;
+  updateTvMode(mode === undefined ? undefined : Number(mode));
+});
+updateTvMode();
+
 function showError(msg) { const e = $('err'); e.hidden = !msg; e.textContent = msg || ''; }
 function fmtBytes(b) { return b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(1) + ' MB'; }
 
 function render(s) {
   status = s;
-  const photo = s.mode === 'photo', switching = s.mode === 'switching';
-  $('btnWebcam').classList.toggle('active', s.mode === 'webcam');
-  $('btnPhoto').classList.toggle('active', photo);
-  $('btnWebcam').disabled = $('btnPhoto').disabled = switching || busy;
-  $('modePill').textContent = switching ? 'Switching…' : photo ? 'Photo mode' : 'Webcam on';
-  $('modePill').className = 'pill ' + (photo ? 'warn' : s.mode === 'webcam' ? 'ok' : '');
+  const photo = s.mode === 'photo', screen = s.mode === 'screen', switching = s.mode === 'switching';
+  for (const [id, mode] of [['btnWebcam', 'webcam'], ['btnPhoto', 'photo'], ['btnScreen', 'screen']]) {
+    const button = $(id);
+    const active = s.mode === mode;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+    button.disabled = switching || busy || !!s.busy;
+  }
+  $('modePill').textContent = {webcam: 'Webcam mode', photo: 'Camera mode', screen: 'Screen mode', switching: 'Switching…'}[s.mode];
+  $('modePill').className = 'pill ' + (switching ? '' : 'ok');
   const usbOk = s.usb === 'configured';
   const uvcBad = s.mode === 'webcam' && s.uvc_service !== 'active';
   $('usbPill').textContent = uvcBad ? 'Webcam service: ' + s.uvc_service :
@@ -311,6 +347,7 @@ function render(s) {
   $('usbPill').className = 'pill ' + (uvcBad ? 'warn' : s.mode === 'webcam' && usbOk ? 'ok' : '');
   $('tempPill').textContent = s.temp ? s.temp + ' °C' : '';
   $('btnCapture').disabled = !photo || busy || !!s.busy;
+  $('btnCapture').hidden = !photo;
 
   const img = $('preview');
   if (photo && !$('cameraPanel').hidden) {
@@ -320,13 +357,14 @@ function render(s) {
     if (!img.hidden) { img.removeAttribute('src'); img.hidden = true; }
     $('viewerMsg').hidden = false;
     $('viewerMsg').textContent = switching ? 'Switching…' :
-      'The camera is streaming to your computer as a USB webcam.\nSwitch to Photo mode to pause it and take full-resolution pictures.';
+      screen ? 'Live camera preview on the Pi’s video output.' :
+      'The camera is available to your computer as a USB webcam.';
   }
-  $('note').textContent = photo ? 'The webcam is disconnected from your computer while in photo mode.' : '';
+  if (!photo) $('note').textContent = '';
   if (s.error) showError(s.error);
 
   const st = s.settings;
-  $('webcamOrientation').hidden = photo;
+  $('webcamOrientation').hidden = s.mode !== 'webcam';
   $('webcamOrientation').disabled = switching || busy || pendingOrientation !== null;
   const orientation = pendingOrientation ?? st.webcam_orientation ?? 'normal';
   for (const input of orientations) input.checked = input.value === orientation;
@@ -345,7 +383,9 @@ async function refresh() {
 }
 
 async function loadPhotos() {
+  const request = ++photosRequest;
   const list = await api('/api/photos');
+  if (request !== photosRequest) return;
   const key = list.map(p => p.name).join();
   if (key === photosKey) return;
   photosKey = key;
@@ -376,7 +416,7 @@ async function capture() {
     const r = await post('/api/capture');
     $('flash').classList.add('on'); setTimeout(() => $('flash').classList.remove('on'), 50);
     $('note').textContent = `Saved ${r.file} (${r.size.join(' × ')})`;
-    photosKey = ''; await loadPhotos();
+    await loadPhotos();
   } catch (e) { showError(e.message); }
   $('btnCapture').textContent = 'Capture full-resolution photo';
   busy = false; refresh();
@@ -399,8 +439,13 @@ $('logs').addEventListener('toggle', () => {
 
 async function del(name) {
   if (!confirm('Delete ' + name + '?')) return;
-  await api('/api/photos/' + encodeURIComponent(name), { method: 'DELETE' });
-  photosKey = ''; loadPhotos();
+  showError('');
+  try {
+    await api('/api/photos/' + encodeURIComponent(name), { method: 'DELETE' });
+    await loadPhotos();
+  } catch (e) {
+    showError(e.message);
+  }
 }
 
 async function system(action) {

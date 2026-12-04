@@ -63,6 +63,19 @@ Other settings in `piwebcam.txt`:
 The control page has a **Log** panel at the bottom. It shows output from the webcam, the
 camera tools and the kernel, which helps when something doesn't work.
 
+### Composite TV output
+
+With the TV connected to the Zero 2 W’s composite pads, set `enable_tvout=1` and
+`hdmi_ignore_hotplug=1` in `config.txt` on the **PIWEBCAM** drive and boot the Pi.
+Choose **Screen** to show the full widescreen camera view on the TV, with black
+bars where needed to preserve its proportions. Choose **Webcam** to stream over
+USB or **Camera** for browser preview and photos.
+Screen uses a 1920×1080 camera preview when the Pi is sending a 1080p HDMI signal.
+Use **Device → Composite TV output → Next TV mode** to cycle through PAL, NTSC,
+NTSC-J, PAL-M, progressive PAL, and progressive NTSC. The page shows the mode
+reported by the Pi. The TV’s Info display shows how the TV identifies the signal.
+Switching is live. The next boot uses the mode in `config.txt`.
+
 ## Differences from the Raspberry Pi OS version
 
 - Photo mode uses `rpicam-still` for each capture. A capture takes a few seconds, including refocusing.

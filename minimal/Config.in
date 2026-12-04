@@ -1,1 +1,2 @@
 source "$BR2_EXTERNAL_PIWEBCAM_PATH/package/uvc-gadget/Config.in"
+source "$BR2_EXTERNAL_PIWEBCAM_PATH/package/piwebcam-tv/Config.in"

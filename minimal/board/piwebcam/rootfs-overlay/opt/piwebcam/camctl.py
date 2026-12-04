@@ -1,11 +1,10 @@
 #!/usr/bin/python3
 """Pi Webcam control server (minimal image).
 
-Owns the camera and switches it between two users:
+Owns the camera and switches it between three uses:
   webcam mode  -> the USB gadget is bound and `uvc-gadget` streams to the computer
-  photo mode   -> the gadget is unbound (webcam disappears from the computer),
-                  `rpicam-vid` feeds a browser preview and `rpicam-still` takes
-                  full-resolution photos.
+  camera mode  -> browser preview and full-resolution photos
+  screen mode  -> live preview on the Pi's display output
 Only the Python standard library is used.
 """
 import base64
@@ -15,6 +14,7 @@ import json
 import logging
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -40,7 +40,20 @@ GADGET = "/usr/sbin/piwebcam-gadget"
 UVC_GADGET = "/usr/bin/uvc-gadget"
 RPICAM_VID = "/usr/bin/rpicam-vid"
 RPICAM_STILL = "/usr/bin/rpicam-still"
+TV_CONTROL = "/usr/sbin/piwebcam-tv"
+SCREEN_RENDERER = "/usr/sbin/piwebcam-screen"
+TV_MODES = {
+    2: "PAL (576i)",
+    0: "NTSC (480i)",
+    1: "NTSC-J (480i)",
+    3: "PAL-M (480i)",
+    18: "PAL progressive (288p)",
+    16: "NTSC progressive (240p)",
+}
+TV_LOCK = threading.Lock()
 PREVIEW = (1024, 576)
+SCREEN_PREVIEW = (640, 360, 25)
+HDMI_PREVIEW = (1920, 1080, 15)
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(jpg|dng)$")
 
 # ---------------------------------------------------------------- logging
@@ -215,11 +228,13 @@ class FrameBuffer:
 class Camera:
     def __init__(self):
         self.lock = threading.RLock()
-        self.mode = "webcam"     # webcam | photo | switching
+        self.mode = "webcam"     # webcam | photo | screen | switching
         self.busy = ""
         self.error = ""
         self.webcam = Webcam()
         self.preview = None
+        self.screen_renderer = None
+        self.screen_capture = None
         self.frames = FrameBuffer()
         self.model = ""
         self.sensor = None
@@ -263,9 +278,14 @@ class Camera:
                 log.error("saving settings: %s", e)
             self.settings = updated
             preview_keys = set(DEFAULT_SETTINGS) - {"resolution", "raw", "quality", "webcam_orientation"}
-            if self.mode == "photo" and any(old[k] != updated[k] for k in preview_keys):
+            preview_changed = any(old[k] != updated[k] for k in preview_keys)
+            if self.mode == "photo" and preview_changed:
                 self._stop_preview()
                 self._start_preview()
+            elif self.mode == "screen" and preview_changed:
+                self._stop_screen()
+                if not self._start_screen():
+                    self._screen_failed("Screen preview could not restart. See the log.")
             elif self.mode == "webcam" and orientation_changed:
                 self.webcam.stop()
                 self.webcam.start(updated["webcam_orientation"])
@@ -290,29 +310,34 @@ class Camera:
 
     # ----- modes
     def set_mode(self, mode):
-        if mode not in ("photo", "webcam"):
-            raise ValueError("mode must be 'photo' or 'webcam'")
+        if mode not in ("webcam", "photo", "screen"):
+            raise ValueError("mode must be 'webcam', 'photo', or 'screen'")
         with self.lock:
             if self.mode == mode:
                 return
+            previous = self.mode
             self.mode = "switching"
             self.error = ""
-            if mode == "photo":
+            if previous == "webcam":
                 self.webcam.stop()
                 time.sleep(0.3)
-                if not self.sensor:
-                    self._detect_camera()
-                if not self._start_preview():
-                    self.error = "camera preview failed to start - see the log"
-                    self._stop_preview()
-                    self.webcam.start(self.settings["webcam_orientation"])
-                    self.mode = "webcam"
-                    return
-                self.mode = "photo"
-            else:
+            elif previous == "photo":
                 self._stop_preview()
+            elif previous == "screen":
+                self._stop_screen()
+
+            if mode != "webcam" and not self.sensor:
+                self._detect_camera()
+            if mode == "photo" and not self._start_preview():
+                self.error = "Camera preview could not start. See the log."
+                self._stop_preview()
+                mode = "webcam"
+            if mode == "screen" and not self._start_screen():
+                self._screen_failed("Screen preview could not start. See the log.")
+                return
+            if mode == "webcam":
                 self.webcam.start(self.settings["webcam_orientation"])
-                self.mode = "webcam"
+            self.mode = mode
             self.frames.wake()
 
     def _detect_camera(self):
@@ -330,11 +355,16 @@ class Camera:
         else:
             log.error("no camera found: %s", out.strip()[:300])
 
+    def _preview_sensor_args(self):
+        # The IMX708's 1536x864 mode crops the sensor. Downscale the
+        # full-field binned mode instead of letting rpicam pick that mode.
+        return ["--mode", "2304:1296:10:P"] if self.model.startswith("imx708") else []
+
     def _start_preview(self):
         w, h = PREVIEW
         cmd = [RPICAM_VID, "-n", "-t", "0", "--codec", "mjpeg", "-q", "70",
                "--width", str(w), "--height", str(h), "--framerate", "10",
-               *self._camera_args(still=False), "-o", "-"]
+               *self._preview_sensor_args(), *self._camera_args(still=False), "-o", "-"]
         try:
             self.preview = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError as e:
@@ -377,10 +407,74 @@ class Camera:
         stop_process(self.preview)
         self.preview = None
 
+    def _start_screen(self):
+        display_width, display_height, aspect = screen_format()
+        width, height, fps = HDMI_PREVIEW if display_width >= 1920 and display_height >= 1080 else SCREEN_PREVIEW
+        command = [RPICAM_VID, "-n", "-t", "0", "--codec", "yuv420",
+                   "--width", str(width), "--height", str(height), "--framerate", str(fps),
+                   *self._preview_sensor_args(), *self._camera_args(still=False), "-o", "-"]
+        display_command = [SCREEN_RENDERER, aspect, f"{width}x{height}"]
+        try:
+            capture = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.screen_capture = capture
+            threading.Thread(target=pump, args=(capture.stderr, "screen camera"), daemon=True).start()
+            with capture.stdout:
+                renderer = subprocess.Popen(display_command, stdin=capture.stdout,
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.screen_renderer = renderer
+            threading.Thread(target=pump, args=(renderer.stderr, "screen display"), daemon=True).start()
+            with renderer.stdout as ready:
+                if not select.select([ready], [], [], 15)[0] or ready.read(6) != b"ready\n":
+                    log.error("screen display did not receive a camera frame")
+                    return False
+        except OSError as e:
+            log.error("cannot start screen preview: %s", e)
+            return False
+        if capture.poll() is not None or renderer.poll() is not None:
+            return False
+        threading.Thread(target=self._watch_screen, args=(renderer,), daemon=True).start()
+        return True
+
+    def _watch_screen(self, renderer):
+        code = renderer.wait()
+        with self.lock:
+            if self.mode == "screen" and self.screen_renderer is renderer:
+                log.error("screen display exited with status %s", code)
+                self._screen_failed("Screen preview stopped. See the log.")
+
+    def _stop_screen(self):
+        renderer, capture = self.screen_renderer, self.screen_capture
+        self.screen_renderer = self.screen_capture = None
+        stop_process(renderer)
+        stop_process(capture)
+
+    def _screen_failed(self, message):
+        self._stop_screen()
+        self.error = message
+        self.webcam.start(self.settings["webcam_orientation"])
+        self.mode = "webcam"
+        self.frames.wake()
+
+    def switch_tv_mode(self, requested):
+        with self.lock:
+            if self.mode != "screen":
+                return tv_mode(requested)
+            try:
+                result = tv_mode(requested)
+            finally:
+                # Reopen the framebuffer and unblank the new composite output.
+                self._stop_screen()
+                restarted = self._start_screen()
+                if not restarted:
+                    self._screen_failed("Screen preview could not restart after the TV mode change. See the log.")
+            if not restarted:
+                raise RuntimeError(self.error)
+            return result
+
     def capture(self):
         with self.lock:
             if self.mode != "photo":
-                raise RuntimeError("switch to photo mode first")
+                raise RuntimeError("Switch to Camera mode first.")
             s = self.settings
             self.busy = "capturing"
             try:
@@ -489,6 +583,49 @@ CAM = Camera()
 WEB_PASSWORD = ""
 
 
+def tv_mode(requested=None):
+    command = [TV_CONTROL]
+    if requested is not None:
+        command.append(str(requested))
+    try:
+        with TV_LOCK:
+            result = subprocess.run(command, capture_output=True, text=True,
+                                    errors="replace", timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.warning("Composite TV control: %s", e)
+        raise RuntimeError("Composite TV control is unavailable") from e
+    if result.returncode == 2:
+        raise RuntimeError("Enable composite output in config.txt and reboot the Pi.")
+    if result.returncode != 0:
+        log.warning("Composite TV control: %s", result.stderr.strip())
+        raise RuntimeError("The Pi firmware could not confirm the composite TV mode.")
+
+    try:
+        mode = int(result.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError) as e:
+        raise RuntimeError("The Pi firmware did not report a composite TV mode.") from e
+    modes = list(TV_MODES)
+    next_mode = modes[(modes.index(mode) + 1) % len(modes)] if mode in TV_MODES else modes[0]
+    return {
+        "mode": TV_MODES.get(mode, f"Mode {mode}"),
+        "next": {"id": next_mode, "name": TV_MODES[next_mode]},
+    }
+
+
+def screen_format():
+    try:
+        with TV_LOCK:
+            result = subprocess.run([TV_CONTROL, "--screen-format"], capture_output=True,
+                                    text=True, errors="replace", timeout=2)
+        match = re.fullmatch(r"(\d{1,4}) (\d{1,4}) ([1-9][0-9]{0,3}:[1-9][0-9]{0,3})",
+                             result.stdout.strip())
+        if result.returncode == 0 and match:
+            return int(match[1]), int(match[2]), match[3]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.warning("Screen display format: %s", e)
+    return 0, 0, "1:1"
+
+
 # ---------------------------------------------------------------- HTTP
 class Handler(BaseHTTPRequestHandler):
     server_version = "piwebcam/2.0"
@@ -550,6 +687,13 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("body too large")
         return json.loads(self.rfile.read(n) or b"{}")
 
+    def send_tv_mode(self, requested=None):
+        try:
+            result = tv_mode() if requested is None else CAM.switch_tv_mode(requested)
+        except RuntimeError as e:
+            return self.send_json({"error": str(e)}, 503)
+        return self.send_json(result)
+
     def do_GET(self):
         if not self.authorized():
             return
@@ -563,6 +707,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(snapshot(CAM.status()))
         if path == "/api/status":
             return self.send_json(CAM.status())
+        if path == "/api/tv":
+            return self.send_tv_mode()
         if path == "/api/photos":
             return self.send_json(list_photos())
         if path == "/api/log":
@@ -597,6 +743,17 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         path = urlparse(self.path).path
+        if path == "/api/tv":
+            if self.headers.get_content_type() != "application/json":
+                return self.send_json({"error": "Expected application/json"}, 415)
+            try:
+                body = self.read_json()
+            except (ValueError, OverflowError):
+                return self.send_json({"error": "Invalid JSON"}, 400)
+            requested = body.get("mode") if isinstance(body, dict) else None
+            if type(requested) is not int or requested not in TV_MODES:
+                return self.send_json({"error": "Invalid composite TV mode"}, 400)
+            return self.send_tv_mode(requested)
         try:
             body = self.read_json()
             if path == "/api/mode":
@@ -638,7 +795,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def stream(self):
         if CAM.mode != "photo":
-            return self.send_json({"error": "preview only available in photo mode"}, 409)
+            return self.send_json({"error": "Browser preview is available in Camera mode."}, 409)
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=FRAME")
@@ -650,8 +807,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             while CAM.mode in ("photo", "switching"):
                 with fb.cond:
-                    fb.cond.wait_for(lambda: fb.seq != last or CAM.mode == "webcam", timeout=5)
-                    if CAM.mode == "webcam":
+                    fb.cond.wait_for(lambda: fb.seq != last or CAM.mode not in ("photo", "switching"), timeout=5)
+                    if CAM.mode not in ("photo", "switching"):
                         break
                     if fb.seq == last or fb.frame is None:
                         continue
@@ -675,7 +832,15 @@ def main():
     server = ThreadingHTTPServer(("", PORT), Handler)
     server.daemon_threads = True
     log.info("control page listening on port %d", PORT)
-    server.serve_forever()
+    def terminate(signum, frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        server.serve_forever()
+    finally:
+        with CAM.lock:
+            CAM._stop_screen()
 
 
 if __name__ == "__main__":
