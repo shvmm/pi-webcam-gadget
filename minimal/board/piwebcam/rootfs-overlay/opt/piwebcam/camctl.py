@@ -52,6 +52,8 @@ TV_MODES = {
 }
 TV_LOCK = threading.Lock()
 PREVIEW = (1024, 576)
+IMX708_SENSOR_MODE = "2304:1296:10:P"
+STREAM_RESOLUTIONS = {"2304x1296": (2304, 1296), "1152x648": (1152, 648)}
 SCREEN_PREVIEW = (640, 360, 25)
 HDMI_PREVIEW = (1920, 1080, 15)
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(jpg|dng)$")
@@ -115,6 +117,7 @@ DEFAULT_SETTINGS = {
     "contrast": 1.0,
     "rotate180": False,
     "webcam_orientation": "normal",
+    "stream_resolution": "2304x1296",
     "resolution": "full",      # full | half
     "raw": False,
     "quality": 93,
@@ -233,6 +236,7 @@ class Camera:
         self.error = ""
         self.webcam = Webcam()
         self.preview = None
+        self.preview_reader = None
         self.screen_renderer = None
         self.screen_capture = None
         self.frames = FrameBuffer()
@@ -246,6 +250,9 @@ class Camera:
             pass
         if self.settings["webcam_orientation"] not in WEBCAM_ORIENTATIONS:
             self.settings["webcam_orientation"] = DEFAULT_SETTINGS["webcam_orientation"]
+        size = self.settings["stream_resolution"]
+        if not isinstance(size, str) or size not in STREAM_RESOLUTIONS:
+            self.settings["stream_resolution"] = DEFAULT_SETTINGS["stream_resolution"]
 
     @property
     def has_af(self):
@@ -267,19 +274,34 @@ class Camera:
                 updated[k] = v
             clamp_settings(updated)
             orientation_changed = updated["webcam_orientation"] != old["webcam_orientation"]
+            stream_changed = updated["stream_resolution"] != old["stream_resolution"]
+            restart_stream = stream_changed and self.mode == "photo" and self.model.startswith("imx708")
+            if restart_stream:
+                self._stop_preview()
+                if not self._start_preview(updated):
+                    self._restore_preview()
+                    raise RuntimeError("Could not start the stream at that resolution.")
             try:
                 tmp = SETTINGS_FILE + ".tmp"
                 with open(tmp, "w") as f:
                     json.dump(updated, f)
                 os.replace(tmp, SETTINGS_FILE)
             except OSError as e:
+                if restart_stream:
+                    self._restore_preview()
+                if stream_changed:
+                    raise RuntimeError("Could not save stream resolution") from e
                 if orientation_changed:
                     raise RuntimeError("Could not save webcam orientation") from e
                 log.error("saving settings: %s", e)
             self.settings = updated
-            preview_keys = set(DEFAULT_SETTINGS) - {"resolution", "raw", "quality", "webcam_orientation"}
+            preview_keys = set(DEFAULT_SETTINGS) - {
+                "resolution", "raw", "quality", "webcam_orientation", "stream_resolution"
+            }
             preview_changed = any(old[k] != updated[k] for k in preview_keys)
-            if self.mode == "photo" and preview_changed:
+            if restart_stream:
+                self.error = ""
+            elif self.mode == "photo" and preview_changed:
                 self._stop_preview()
                 self._start_preview()
             elif self.mode == "screen" and preview_changed:
@@ -291,8 +313,8 @@ class Camera:
                 self.webcam.start(updated["webcam_orientation"])
             return dict(updated)
 
-    def _camera_args(self, still):
-        s = self.settings
+    def _camera_args(self, still, settings=None):
+        s = self.settings if settings is None else settings
         a = ["--ev", str(s["ev"]), "--awb", s["awb"],
              "--saturation", str(s["saturation"]), "--contrast", str(s["contrast"]),
              "--sharpness", str(s["sharpness"])]
@@ -356,25 +378,26 @@ class Camera:
             log.error("no camera found: %s", out.strip()[:300])
 
     def _preview_sensor_args(self):
-        # The IMX708's 1536x864 mode crops the sensor. Downscale the
-        # full-field binned mode instead of letting rpicam pick that mode.
-        return ["--mode", "2304:1296:10:P"] if self.model.startswith("imx708") else []
+        # The IMX708's 1536x864 mode crops the sensor.
+        return ["--mode", IMX708_SENSOR_MODE] if self.model.startswith("imx708") else []
 
-    def _start_preview(self):
-        w, h = PREVIEW
+    def _start_preview(self, settings=None):
+        s = self.settings if settings is None else settings
+        w, h = STREAM_RESOLUTIONS[s["stream_resolution"]] if self.model.startswith("imx708") else PREVIEW
         cmd = [RPICAM_VID, "-n", "-t", "0", "--codec", "mjpeg", "-q", "70",
                "--width", str(w), "--height", str(h), "--framerate", "10",
-               *self._preview_sensor_args(), *self._camera_args(still=False), "-o", "-"]
+               *self._preview_sensor_args(), *self._camera_args(still=False, settings=s), "-o", "-"]
+        seq = self.frames.seq
         try:
             self.preview = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError as e:
             log.error("cannot run rpicam-vid: %s", e)
             return False
         threading.Thread(target=pump, args=(self.preview.stderr, "rpicam-vid"), daemon=True).start()
-        threading.Thread(target=self._read_frames, args=(self.preview,), daemon=True).start()
+        self.preview_reader = threading.Thread(target=self._read_frames, args=(self.preview,), daemon=True)
+        self.preview_reader.start()
         # Wait for the first frame so failures are reported right away
         deadline = time.monotonic() + 15
-        seq = self.frames.seq
         with self.frames.cond:
             while self.frames.seq == seq and self.preview.poll() is None and time.monotonic() < deadline:
                 self.frames.cond.wait(0.5)
@@ -405,7 +428,17 @@ class Camera:
 
     def _stop_preview(self):
         stop_process(self.preview)
+        if self.preview_reader is not None:
+            self.preview_reader.join()
+            self.preview_reader = None
         self.preview = None
+        with self.frames.cond:
+            self.frames.frame = None
+
+    def _restore_preview(self):
+        self._stop_preview()
+        if not self._start_preview():
+            self.error = "Camera preview could not restart. See the log."
 
     def _start_screen(self):
         display_width, display_height, aspect = screen_format()
@@ -765,6 +798,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 if "webcam_orientation" in body and body["webcam_orientation"] not in WEBCAM_ORIENTATIONS:
                     return self.send_json({"error": "Invalid webcam orientation"}, 400)
+                if "stream_resolution" in body:
+                    size = body["stream_resolution"]
+                    if not isinstance(size, str) or size not in STREAM_RESOLUTIONS:
+                        return self.send_json({"error": "Invalid stream resolution"}, 400)
                 return self.send_json(CAM.update_settings(body))
             if path == "/api/system":
                 action = body.get("action")
@@ -827,8 +864,12 @@ def main():
     logging.basicConfig(level=logging.INFO, handlers=[handler, logging.StreamHandler()])
     os.makedirs(PHOTO_DIR, exist_ok=True)
     os.makedirs(THUMB_DIR, exist_ok=True)
-    WEB_PASSWORD = load_config().get("WEB_PASSWORD", "")
-    CAM.webcam.start(CAM.settings["webcam_orientation"])
+    config = load_config()
+    WEB_PASSWORD = config.get("WEB_PASSWORD", "")
+    if config.get("START_MODE", "webcam").lower() == "camera":
+        CAM.set_mode("photo")
+    else:
+        CAM.webcam.start(CAM.settings["webcam_orientation"])
     server = ThreadingHTTPServer(("", PORT), Handler)
     server.daemon_threads = True
     log.info("control page listening on port %d", PORT)
@@ -840,6 +881,7 @@ def main():
         server.serve_forever()
     finally:
         with CAM.lock:
+            CAM._stop_preview()
             CAM._stop_screen()
 
 

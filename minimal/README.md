@@ -57,11 +57,18 @@ Other settings in `piwebcam.txt`:
 - `HOSTNAME`: changes the address.
 - `WEB_PASSWORD`: protects the control page.
 - `ROOT_PASSWORD`: enables SSH as `root`.
+- `START_MODE`: set to `camera` to start the MJPEG preview at `/stream.mjpg` after boot.
+  The default, `webcam`, starts the USB webcam.
 - `WEBCAM_NAME`: the name the computer shows.
 - `USB_MAXPACKET`: USB packet size for video.
 
 The control page has a **Log** panel at the bottom. It shows output from the webcam, the
 camera tools and the kernel, which helps when something doesn't work.
+
+In **Camera** mode with a Camera Module 3, use **Stream resolution** below the
+preview to switch between 2304×1296 and 1152×648. Both sizes show the full field
+of view at a target of 10 fps. The Pi saves your choice for the browser preview
+and other clients using `/stream.mjpg`. **Photo resolution** controls still captures.
 
 ### Composite TV output
 

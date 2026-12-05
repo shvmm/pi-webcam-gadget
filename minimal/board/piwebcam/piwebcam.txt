@@ -28,6 +28,8 @@ WEB_PASSWORD=
 ROOT_PASSWORD=
 
 # --- Webcam ---
+# Set to camera to start the MJPEG stream at /stream.mjpg after boot.
+START_MODE=webcam
 # Name your computer shows for the webcam
 WEBCAM_NAME=Pi Zero NoIR Webcam
 # USB packet size: 1024 (most compatible), 2048 or 3072 (more bandwidth)

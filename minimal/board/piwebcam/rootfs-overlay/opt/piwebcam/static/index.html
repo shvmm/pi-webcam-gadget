@@ -22,6 +22,7 @@
   .pill.ok { color: var(--ok); border-color: currentColor; }
   .pill.warn { color: var(--warn); border-color: currentColor; }
   .spacer { flex: 1; }
+  .clock { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
   main, .page-tabs { max-width: 1100px; margin: 0 auto; padding: 16px; }
   .camera-layout { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) 320px; }
@@ -52,14 +53,14 @@
   .mode { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 14px; }
   .mode button { border: 0; border-radius: 0; background: transparent; color: var(--text); padding: 11px; font-weight: 600; }
   .mode button.active { background: var(--accent); color: var(--accent-text); }
-  .orientation { padding: 0; margin: 14px 0; border: 0; min-width: 0; }
-  .orientation legend { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
-  .orientation-options { display: flex; gap: 6px; flex-wrap: wrap; }
-  .orientation-options label { display: flex; gap: 6px; align-items: center; margin: 0; color: var(--text);
+  .choice { padding: 0; margin: 14px 0; border: 0; min-width: 0; }
+  .choice legend { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  .choice-options { display: flex; gap: 6px; flex-wrap: wrap; }
+  .choice-options label { display: flex; gap: 6px; align-items: center; margin: 0; color: var(--text);
     border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
-  .orientation-options label:has(input:checked) { border-color: var(--accent); }
-  .orientation-options input { margin: 0; accent-color: var(--accent); }
-  .orientation:disabled { opacity: .6; }
+  .choice-options label:has(input:checked) { border-color: var(--accent); }
+  .choice-options input { margin: 0; accent-color: var(--accent); }
+  .choice:disabled { opacity: .6; }
   button { font: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px; padding: 9px 14px; }
   button:hover:not(:disabled) { border-color: var(--muted); }
   button:disabled { opacity: .5; cursor: default; }
@@ -104,6 +105,7 @@
   <span class="pill" id="usbPill">USB …</span>
   <span class="spacer"></span>
   <span class="pill" id="tempPill"></span>
+  <time class="clock" id="localClock" title="Your local date and time"></time>
 </header>
 
 <nav class="tabs page-tabs" id="pageTabs" role="tablist" aria-label="Pi Webcam pages">
@@ -119,9 +121,9 @@
       <button id="btnPhoto" aria-pressed="false" onclick="setMode('photo')" disabled>Camera</button>
       <button id="btnScreen" aria-pressed="false" onclick="setMode('screen')" disabled>Screen</button>
     </div>
-    <fieldset class="orientation" id="webcamOrientation" aria-describedby="orientationNote" disabled>
+    <fieldset class="choice" id="webcamOrientation" aria-describedby="orientationNote" disabled>
       <legend>Webcam orientation</legend>
-      <div class="orientation-options">
+      <div class="choice-options">
         <label><input type="radio" name="webcam_orientation" value="normal" checked> Normal</label>
         <label><input type="radio" name="webcam_orientation" value="horizontal"> Flip horizontal</label>
         <label><input type="radio" name="webcam_orientation" value="vertical"> Flip vertical</label>
@@ -134,6 +136,13 @@
       <div class="msg" id="viewerMsg">Loading…</div>
       <div class="flash" id="flash"></div>
     </div>
+    <fieldset class="choice" id="streamResolution" hidden disabled>
+      <legend>Stream resolution</legend>
+      <div class="choice-options">
+        <label><input type="radio" name="stream_resolution" value="2304x1296"> 2304 × 1296</label>
+        <label><input type="radio" name="stream_resolution" value="1152x648"> 1152 × 648</label>
+      </div>
+    </fieldset>
     <div class="actions">
       <button class="primary" id="btnCapture" onclick="capture()" disabled>Capture full-resolution photo</button>
     </div>
@@ -143,7 +152,7 @@
 
   <section>
     <h2>Camera settings</h2>
-    <label>Resolution</label>
+    <label for="resolution">Photo resolution</label>
     <select id="resolution">
       <option value="full">Full sensor</option>
       <option value="half">Half (faster, smaller files)</option>
@@ -283,9 +292,24 @@
 
 <script>
 const $ = id => document.getElementById(id);
+const localClock = $('localClock');
+const clockFormat = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric',
+  hour: '2-digit', minute: '2-digit', second: '2-digit',
+  hourCycle: 'h23', timeZoneName: 'short',
+});
+
+function updateClock() {
+  const now = new Date();
+  localClock.dateTime = now.toISOString();
+  localClock.textContent = clockFormat.format(now);
+}
+
 let status = null, busy = false, pendingOrientation = null;
+let pendingStreamResolution = null;
 let photosKey = null, photosRequest = 0;
 const orientations = [...document.querySelectorAll('input[name="webcam_orientation"]')];
+const streamResolutions = [...document.querySelectorAll('input[name="stream_resolution"]')];
 const sliders = { lens_position: v => (v == 0 ? '∞' : (100 / v).toFixed(0) + ' cm'), ev: v => (v > 0 ? '+' : '') + Number(v).toFixed(2),
   saturation: v => Number(v).toFixed(2), contrast: v => Number(v).toFixed(2), sharpness: v => Number(v).toFixed(1), quality: v => v };
 
@@ -364,6 +388,11 @@ function render(s) {
   if (s.error) showError(s.error);
 
   const st = s.settings;
+  $('streamResolution').hidden = !photo || !s.model.startsWith('imx708');
+  $('streamResolution').disabled = busy || !!s.busy;
+  for (const input of streamResolutions) {
+    input.checked = input.value === (pendingStreamResolution ?? st.stream_resolution);
+  }
   $('webcamOrientation').hidden = s.mode !== 'webcam';
   $('webcamOrientation').disabled = switching || busy || pendingOrientation !== null;
   const orientation = pendingOrientation ?? st.webcam_orientation ?? 'normal';
@@ -410,7 +439,8 @@ async function setMode(mode) {
 }
 
 async function capture() {
-  busy = true; showError(''); $('btnCapture').disabled = true;
+  if (busy) return;
+  busy = true; showError(''); render(status);
   $('btnCapture').textContent = 'Capturing…';
   try {
     const r = await post('/api/capture');
@@ -475,6 +505,29 @@ for (const input of orientations) {
   });
 }
 
+async function setStreamResolution(value) {
+  if (busy || status?.mode !== 'photo' || status.busy) return;
+  busy = true;
+  pendingStreamResolution = value;
+  showError('');
+  render(status);
+  try {
+    const settings = await post('/api/settings', { stream_resolution: value });
+    render({ ...status, settings });
+  } catch (e) {
+    showError(e.message);
+  } finally {
+    busy = false;
+    pendingStreamResolution = null;
+    render(status);
+  }
+}
+for (const input of streamResolutions) {
+  input.addEventListener('change', () => {
+    if (input.checked) setStreamResolution(input.value);
+  });
+}
+
 let saveTimer;
 function saveSetting(k, v) {
   if (sliders[k]) $(k + '_out').textContent = sliders[k](v);
@@ -489,6 +542,8 @@ for (const k of ['resolution', 'af_mode', 'awb']) $(k).addEventListener('change'
 for (const k of Object.keys(sliders)) $(k).addEventListener('input', e => saveSetting(k, Number(e.target.value)));
 for (const k of ['raw', 'rotate180']) $(k).addEventListener('change', e => saveSetting(k, e.target.checked));
 
+updateClock();
+setInterval(updateClock, 1000);
 refresh(); loadPhotos();
 setInterval(refresh, 3000);
 setInterval(loadPhotos, 15000);
