@@ -17,6 +17,10 @@ WIFI_HIDDEN_2=no
 # Two-letter country code (US, GB, DE, IN, ...)
 WIFI_COUNTRY=US
 
+# Password for the automatic setup hotspot. Blank generates a unique password
+# stored in piwebcam-setup-password.txt on this boot partition.
+WIFI_SETUP_PASSWORD=
+
 # --- Network name ---
 # The control page will be at http://<HOSTNAME>.local
 HOSTNAME=piwebcam

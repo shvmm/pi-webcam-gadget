@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, "/opt/piwebcam")
-from piwebcam_conf import load_config, is_true  # noqa: E402
+from piwebcam_conf import load_config, wifi_config, wifi_country  # noqa: E402
 
 
 def log(msg):
@@ -28,11 +28,6 @@ def write(path, text, mode=0o644):
     os.replace(tmp, path)
 
 
-def wpa_string(value):
-    # wpa_supplicant reads a quoted string up to the last quote on the line
-    return '"' + value.replace("\n", "").replace("\r", "") + '"'
-
-
 def hostname(cfg):
     name = cfg["HOSTNAME"].strip().lower()
     if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", name):
@@ -43,49 +38,10 @@ def hostname(cfg):
 
 
 def wifi(cfg):
-    profile_numbers = sorted(
-        (match[1] for key in cfg if (match := re.fullmatch(r"WIFI_SSID_([1-9][0-9]*)", key))),
-        key=lambda number: (len(number), number),
-    )
-    networks = []
-    for number in profile_numbers:
-        ssid = cfg[f"WIFI_SSID_{number}"].encode()
-        if not ssid:
-            continue
-        if len(ssid) > 32:
-            log(f"Wi-Fi profile {number}: SSID exceeds 32 bytes; skipped")
-            continue
-
-        pw = cfg.get(f"WIFI_PASSWORD_{number}", "")
-        if pw and not re.fullmatch(r"[0-9a-fA-F]{64}", pw):
-            if not 8 <= len(pw.encode()) <= 63 or re.search(r"[\x00-\x1f\x7f]", pw):
-                log(f"Wi-Fi profile {number}: invalid WPA password; skipped")
-                continue
-            pw = wpa_string(pw)
-
-        network = ["\tssid=" + ssid.hex()]
-        if is_true(cfg.get(f"WIFI_HIDDEN_{number}", "no")):
-            network.append("\tscan_ssid=1")
-        if pw:
-            network.extend(("\tkey_mgmt=WPA-PSK", "\tpsk=" + pw))
-        else:
-            network.append("\tkey_mgmt=NONE")
-        networks.append(network)
-
-    if not networks:
-        log("no usable numbered Wi-Fi profiles; Wi-Fi not configured")
-        write("/run/wpa_supplicant.conf", "", 0o600)
-        return
-
-    country = cfg["WIFI_COUNTRY"].strip().upper()
-    if not re.fullmatch(r"[A-Z]{2}", country):
-        log(f"invalid WIFI_COUNTRY {country!r}, using US")
-        country = "US"
-    lines = ["ctrl_interface=/run/wpa_supplicant", f"country={country}"]
-    for offset, network in enumerate(networks):
-        lines.extend(("", "network={", f"\tpriority={len(networks) - offset}", *network, "}"))
-    write("/run/wpa_supplicant.conf", "\n".join(lines) + "\n", 0o600)
-    log(f"Wi-Fi configured with {len(networks)} profile(s) ({country})")
+    contents = wifi_config(cfg, log)
+    write("/run/wpa_supplicant.conf", contents, 0o600)
+    count = contents.splitlines().count("network={")
+    log(f"Wi-Fi configured with {count} profile(s) ({wifi_country(cfg)})")
 
 
 def account(cfg):

@@ -23,12 +23,14 @@ import sys
 import threading
 import time
 from http import HTTPStatus
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from piwebcam_conf import load_config  # noqa: E402
+from piwebcam_conf import load_config, profile_numbers  # noqa: E402
 from piwebcam_system import snapshot  # noqa: E402
+from piwebcam_wifi import AP_ADDRESS, AP_PORT, status as wifi_status  # noqa: E402
 
 DATA_DIR = os.environ.get("PIWEBCAM_DATA", "/data")
 PHOTO_DIR = os.path.join(DATA_DIR, "photos")
@@ -727,6 +729,43 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": str(e)}, 503)
         return self.send_json(result)
 
+    def send_wifi(self, body=None):
+        state = wifi_status()
+        setup = state.get("mode") == "AP" and self.connection.getsockname()[0] == AP_ADDRESS
+        if body is not None and not setup:
+            return self.send_json({"error": "Join the Pi's setup hotspot to configure Wi-Fi."}, 409)
+        if body is not None and (not isinstance(body, dict) or
+                                 any(not isinstance(value, str) for value in body.values())):
+            return self.send_json({"error": "Invalid Wi-Fi setup form."}, 400)
+        cfg = load_config()
+        result = {
+            "setup": setup,
+            "connected": (state.get("wpa_state") == "COMPLETED" and state.get("mode") != "AP"
+                          and bool(state.get("ip_address"))),
+            "ssid": state.get("ssid"),
+            "ip": state.get("ip_address"),
+            "hotspot": socket.gethostname()[:26] + "-setup",
+            "saved": [cfg[f"WIFI_SSID_{n}"] for n in profile_numbers(cfg) if cfg[f"WIFI_SSID_{n}"]],
+        }
+        if not setup:
+            return self.send_json(result)
+        # Keep credential submission with the hotspot manager. The camera server
+        # exposes it only to requests arriving through the hotspot address.
+        connection = HTTPConnection(AP_ADDRESS, AP_PORT, timeout=6)
+        try:
+            if body is None:
+                connection.request("GET", "/api/setup")
+            else:
+                connection.request("POST", "/api/setup", urlencode(body),
+                                   {"Content-Type": "application/x-www-form-urlencoded"})
+            response = connection.getresponse()
+            result.update(json.loads(response.read()))
+            return self.send_json(result, response.status)
+        except (OSError, HTTPException, ValueError):
+            return self.send_json({"error": "The Wi-Fi setup service is starting. Try again shortly."}, 503)
+        finally:
+            connection.close()
+
     def do_GET(self):
         if not self.authorized():
             return
@@ -742,6 +781,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(CAM.status())
         if path == "/api/tv":
             return self.send_tv_mode()
+        if path == "/api/wifi":
+            return self.send_wifi()
         if path == "/api/photos":
             return self.send_json(list_photos())
         if path == "/api/log":
@@ -776,6 +817,16 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         path = urlparse(self.path).path
+        if path == "/api/wifi":
+            if self.headers.get_content_type() != "application/json":
+                return self.send_json({"error": "Expected application/json"}, 415)
+            try:
+                body = self.read_json()
+            except (ValueError, OverflowError):
+                return self.send_json({"error": "Invalid JSON"}, 400)
+            if body is None:
+                return self.send_json({"error": "Invalid Wi-Fi setup form."}, 400)
+            return self.send_wifi(body)
         if path == "/api/tv":
             if self.headers.get_content_type() != "application/json":
                 return self.send_json({"error": "Expected application/json"}, 415)

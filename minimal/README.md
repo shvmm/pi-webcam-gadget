@@ -13,7 +13,7 @@ the webcam and take full-resolution photos) without a general-purpose OS.
 | Init | BusyBox init with three scripts: storage, network, control server. No systemd, no D-Bus. |
 | Camera | upstream libcamera (Raspberry Pi VC4 pipeline only) + `rpicam-vid` / `rpicam-still` |
 | Webcam | `uvc-gadget` (libcamera to USB Video Class) |
-| Network | `wpa_supplicant`, BusyBox `udhcpc` and `ntpd`, `mdnsd` for `piwebcam.local`, `dropbear` SSH (off unless a password is set) |
+| Network | `wpa_supplicant`, BusyBox DHCP client/server and `ntpd`, automatic Wi-Fi setup hotspot, `mdnsd` for `piwebcam.local`, `dropbear` SSH (off unless a password is set) |
 | Control page | Python standard library only (`/opt/piwebcam/camctl.py`) |
 
 SD card layout:
@@ -28,8 +28,11 @@ SD card layout:
 
 1. Flash `out/piwebcam-minimal.img.xz` with Raspberry Pi Imager (*Use custom*, no OS customisation)
    or balenaEtcher.
-2. Edit `piwebcam.txt` on the **PIWEBCAM** drive and set your Wi-Fi country and profiles.
-3. Plug the Pi's **USB** port into the computer. Then open http://piwebcam.local.
+2. Edit `piwebcam.txt` on the **PIWEBCAM** drive and set your Wi-Fi country.
+   You can enter your networks now or set `WIFI_SETUP_PASSWORD` and use the
+   [setup hotspot](#wi-fi-setup-hotspot) after boot.
+3. Plug the Pi's **USB** port into the computer. Open http://piwebcam.local
+   once it is connected to your network.
 
 ### Wi-Fi profiles
 
@@ -53,7 +56,39 @@ disables that profile, an empty password selects an open network, and
 numbered keys on this image. Edit the file on the card and restart the Pi to
 apply changes.
 
-Other settings in `piwebcam.txt`:
+### Wi-Fi setup hotspot
+
+If no saved Wi-Fi profile connects and obtains an IP address within about 45
+seconds, the Pi starts a password-protected setup hotspot. It also starts one
+if you leave all SSIDs blank, or if Wi-Fi remains disconnected while running.
+
+1. Join **piwebcam-setup** on a phone or computer (the name follows `HOSTNAME`).
+2. Use the `WIFI_SETUP_PASSWORD` from `piwebcam.txt`, or the unique generated
+   password in `piwebcam-setup-password.txt` on the **PIWEBCAM** partition.
+   Set an 8–63 character hotspot password before first boot if you plan to
+   provision a Pi with no saved networks. The generated password can also be
+   read over SSH while the Pi is on your normal network:
+
+   ```sh
+   cat /boot/piwebcam-setup-password.txt
+   ```
+3. Open **http://192.168.4.1/**. The web console opens its **Wi-Fi** tab
+   automatically. Enter the new network name and password. Visible networks
+   detected before the hotspot started are suggested.
+
+The Wi-Fi tab also shows the current connection and saved networks during
+normal operation. A standalone setup page is available at
+`http://192.168.4.1:8080/` if the camera web server is unavailable.
+
+The Pi temporarily closes its hotspot to test the new connection. If the
+connection succeeds, it saves the profile to `piwebcam.txt` and joins normal
+Wi-Fi. Existing profiles retain their priority. A wrong password or an
+unreachable network brings the setup hotspot back so you can try again.
+Use **Retry saved networks** to reconnect without adding a profile. The Pi
+also retries periodically when nobody is connected to the hotspot.
+
+### Other settings in `piwebcam.txt`
+
 - `HOSTNAME`: changes the address.
 - `WEB_PASSWORD`: protects the control page.
 - `ROOT_PASSWORD`: enables SSH as `root`.

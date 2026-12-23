@@ -16,6 +16,16 @@ Choose a mode on the Pi’s web control page.
 | **Camera** | MJPEG at `/stream.mjpg` | Preview in a browser or Home Assistant and take photos. Choose 2304 × 1296 or 1152 × 648 at a target of 10 fps. Both show the full field of view. |
 | **Screen** | HDMI or [composite video](minimal/README.md#composite-tv-output) | Show the live camera view on a monitor or TV. Supports a 1080p preview over HDMI. |
 
+## Wi-Fi provisioning
+
+Configure multiple [Wi-Fi profiles](minimal/README.md#wi-fi-profiles) on the SD card, or use the web console when a saved network is unavailable.
+
+1. Set `WIFI_SETUP_PASSWORD` in `piwebcam.txt`, or use the unique generated password in `piwebcam-setup-password.txt` on the boot partition.
+2. If Wi-Fi is unavailable for about 45 seconds, join the **piwebcam-setup** hotspot.
+3. Open **http://192.168.4.1/** and use the **Wi-Fi** tab to connect to a new network.
+
+The Pi saves the new profile after a successful connection. If the attempt fails, the setup hotspot returns. [Detailed setup instructions](minimal/README.md#wi-fi-setup-hotspot)
+
 ## Build on GitHub
 
 In **Actions**, choose **Build minimal Pi Webcam image**, then select
@@ -23,5 +33,4 @@ In **Actions**, choose **Build minimal Pi Webcam image**, then select
 checksum under [Releases](https://github.com/shvmm/pi-webcam-gadget/releases).
 The workflow run also keeps a downloadable artifact.
 
-Set your own Wi-Fi profiles in `piwebcam.txt` on the flashed card's
-**PIWEBCAM** partition.
+Edit `piwebcam.txt` on the flashed card's **PIWEBCAM** partition to set the Wi-Fi country and setup hotspot password before first boot.

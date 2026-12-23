@@ -78,6 +78,8 @@
   label output { float: right; color: var(--text); font-variant-numeric: tabular-nums; }
   input[type=range] { width: 100%; accent-color: var(--accent); }
   select { width: 100%; font: inherit; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+  .wifi-form input[type=text], .wifi-form input[type=password] {
+    width: 100%; font: inherit; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); }
   .check { display: flex; gap: 8px; align-items: center; color: var(--text); font-size: 14px; margin-top: 12px; }
   .check input { accent-color: var(--accent); width: 16px; height: 16px; }
   .info { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; }
@@ -111,6 +113,7 @@
 <nav class="tabs page-tabs" id="pageTabs" role="tablist" aria-label="Pi Webcam pages">
   <button id="cameraTab" role="tab" aria-selected="true" aria-controls="cameraPanel">Camera</button>
   <button id="systemTab" role="tab" aria-selected="false" aria-controls="systemPanel" tabindex="-1">System</button>
+  <button id="wifiTab" role="tab" aria-selected="false" aria-controls="wifiPanel" tabindex="-1">Wi-Fi</button>
 </nav>
 
 <main>
@@ -287,6 +290,35 @@
       <details id="systemLogs"><summary>Recent webcam and kernel log</summary><pre id="systemLogText">Loading…</pre></details>
     </section>
   </div>
+</div>
+<div id="wifiPanel" class="system-grid tab-panel" role="tabpanel" aria-labelledby="wifiTab" hidden>
+  <section>
+    <h2>Wi-Fi connection</h2>
+    <dl class="info">
+      <dt>Status</dt><dd id="wifiConnection">Checking…</dd>
+      <dt>Network</dt><dd id="wifiNetwork">—</dd>
+      <dt>IP address</dt><dd id="wifiIp">—</dd>
+      <dt>Saved networks</dt><dd id="wifiProfiles">—</dd>
+      <dt>Setup hotspot</dt><dd id="wifiHotspot">—</dd>
+    </dl>
+    <p class="note" id="wifiInstructions">Checking Wi-Fi status…</p>
+  </section>
+  <section id="wifiSetup" hidden>
+    <h2>Connect to Wi-Fi</h2>
+    <form id="wifiForm" class="wifi-form">
+      <label for="wifiSsid">Network name (SSID)</label>
+      <input type="text" id="wifiSsid" list="wifiNetworks" required maxlength="32" autocomplete="off">
+      <datalist id="wifiNetworks"></datalist>
+      <label for="wifiPassword">Wi-Fi password</label>
+      <input type="password" id="wifiPassword" maxlength="64" placeholder="Leave empty for open Wi-Fi" autocomplete="new-password">
+      <label class="check"><input type="checkbox" id="wifiHidden"> Hidden network</label>
+      <div class="actions">
+        <button class="primary" type="submit" id="wifiConnect" disabled>Connect and save</button>
+        <button type="button" id="wifiRetry" disabled>Retry saved networks</button>
+      </div>
+    </form>
+    <p class="note" id="wifiMessage" role="status" hidden></p>
+  </section>
 </div>
 </main>
 

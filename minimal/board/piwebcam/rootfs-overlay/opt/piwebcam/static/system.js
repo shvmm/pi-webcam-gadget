@@ -15,6 +15,7 @@ function bindTabs(id) {
     });
     if (id === 'pageTabs' && status) render(status);
     refreshSystem();
+    refreshWifi();
   }
   buttons.forEach((button, index) => {
     button.addEventListener('click', () => select(button));
@@ -171,8 +172,99 @@ async function refreshSystem() {
   }
 }
 
+let wifiToken = null, wifiAttempt = null, wifiPending = false, wifiSubmitting = false;
+
+function wifiMessage(message, error = false) {
+  $('wifiMessage').className = error ? 'error' : 'note';
+  $('wifiMessage').textContent = message || '';
+  $('wifiMessage').hidden = !message;
+}
+
+function wifiButtons(disabled) {
+  $('wifiConnect').disabled = disabled;
+  $('wifiRetry').disabled = disabled;
+}
+
+function renderWifi(state) {
+  $('wifiConnection').textContent = state.setup ? 'Setup hotspot active' : state.connected ? 'Connected' : 'Disconnected';
+  $('wifiNetwork').textContent = state.ssid || '—';
+  $('wifiIp').textContent = state.ip || '—';
+  $('wifiProfiles').textContent = state.saved?.join(', ') || 'None';
+  $('wifiHotspot').textContent = state.hotspot || '—';
+  $('wifiInstructions').textContent = state.setup
+    ? 'Choose a 2.4 GHz network. The hotspot will close while the Pi tests the connection.'
+    : 'If Wi-Fi is unavailable, join the setup hotspot and open http://192.168.4.1/ to configure a network.';
+  $('wifiSetup').hidden = !state.setup;
+  if (!state.setup) {
+    wifiToken = null;
+    wifiAttempt = null;
+    return;
+  }
+  if (wifiAttempt && wifiAttempt === state.token) return;
+  if (wifiToken !== state.token) {
+    $('wifiNetworks').replaceChildren(...state.networks.map(ssid => {
+      const option = document.createElement('option');
+      option.value = ssid;
+      return option;
+    }));
+    wifiMessage(state.message, !!state.message);
+  }
+  wifiToken = state.token;
+  wifiAttempt = null;
+  wifiButtons(wifiSubmitting || !wifiToken);
+}
+
+async function refreshWifi() {
+  if ($('wifiPanel').hidden || document.hidden || wifiPending || wifiSubmitting) return;
+  wifiPending = true;
+  try {
+    renderWifi(await api('/api/wifi', { signal: AbortSignal.timeout(6500) }));
+  } catch (error) {
+    if (!wifiAttempt) {
+      $('wifiConnection').textContent = 'Unavailable';
+      $('wifiInstructions').textContent = error.message;
+      wifiButtons(true);
+    }
+  } finally {
+    wifiPending = false;
+  }
+}
+
+async function submitWifi(action) {
+  if (!wifiToken || wifiSubmitting || wifiAttempt) return;
+  wifiSubmitting = true;
+  wifiButtons(true);
+  const token = wifiToken;
+  try {
+    const body = {token, action};
+    if (action === 'connect') Object.assign(body, {
+      ssid: $('wifiSsid').value,
+      password: $('wifiPassword').value,
+      hidden: $('wifiHidden').checked ? 'yes' : 'no',
+    });
+    const response = await post('/api/wifi', body);
+    wifiAttempt = token;
+    $('wifiPassword').value = '';
+    wifiMessage(response.message);
+  } catch (error) {
+    wifiMessage(error.message, true);
+    wifiButtons(false);
+  } finally {
+    wifiSubmitting = false;
+    refreshWifi();
+  }
+}
+
 bindTabs('pageTabs');
 bindTabs('systemTabs');
+$('wifiForm').addEventListener('submit', event => {
+  event.preventDefault();
+  submitWifi('connect');
+});
+$('wifiRetry').addEventListener('click', () => submitWifi('retry'));
+if (location.hostname === '192.168.4.1') $('wifiTab').click();
 $('systemLogs').addEventListener('toggle', refreshSystem);
 document.addEventListener('visibilitychange', refreshSystem);
+document.addEventListener('visibilitychange', refreshWifi);
 setInterval(refreshSystem, 5000);
+setInterval(refreshWifi, 5000);
